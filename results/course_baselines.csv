@@ -1,0 +1,5 @@
+method,steps,team_run,team_lp50k,team_lp5k,author_mean_lp50k,author_sd_lp50k,author_mean_lp5k,author_sd_lp5k,author_n_seeds,author_seed0_lp50k,author_seed0_lp5k,team_train_min,team_peak_memory_gb,team_gpu
+SimCLR,970,team_simclr_e10_s0,67.19,63.14,67.14,0.29,62.82,0.44,3,66.98,62.37,1.49,5.49,NVIDIA GeForce RTX 4090
+SimCLR,19400,team_simclr_e200_s0,87.73,85.43,87.83,0.16,85.82,0.22,5,87.98,86.07,15.83,5.49,NVIDIA GeForce RTX 4090
+SupCon,970,team_supcon_e10_s0,79.82,77.95,80.48,0.36,77.78,0.43,3,80.9,78.19,2.07,3.42,NVIDIA GeForce RTX 3090
+SupCon,19400,team_supcon_e200_s0,84.52,81.78,83.89,0.28,81.51,0.28,5,84.36,81.81,16.02,5.49,NVIDIA GeForce RTX 4090

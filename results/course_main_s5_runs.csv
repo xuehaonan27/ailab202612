@@ -1,0 +1,21 @@
+group,seed,method,steps,label_fraction,schedule,share_hi,share_lo,temperature,temperature_unlabeled,pair_streams,lp5k,lp50k,knn,cdnv_labeled,cdnv_test,train_time_min,peak_memory_gb,labeled_draws,labeled_draws_first_half,labeled_segments,gpu,run
+Fixed25,0,supcon,9700,0.1,fixed,,,0.1,0.5,1,80.22,84.57,83.05,0.5695,1.6424,8.18,5.49,1241600,620800,"[[0, 128, 9700]]",NVIDIA GeForce RTX 4090,dyn_fixed25_e100_s0
+Fixed25,1,supcon,9700,0.1,fixed,,,0.1,0.5,1,81.26,85.16,83.24,0.572,1.5785,8.26,5.49,1241600,620800,"[[0, 128, 9700]]",NVIDIA GeForce RTX 4090,dyn_fixed25_e100_s1
+Fixed25,2,supcon,9700,0.1,fixed,,,0.1,0.5,1,81.26,85.69,83.41,0.5441,1.5828,8.36,5.49,1241600,620800,"[[0, 128, 9700]]",NVIDIA GeForce RTX 4090,dyn_fixed25_e100_s2
+Fixed25,3,supcon,9700,0.1,fixed,,,0.1,0.5,1,80.93,85.18,83.22,0.5003,1.5618,17.93,3.43,1241600,620800,"[[0, 128, 9700]]",NVIDIA GeForce RTX 3090,dyn_fixed25_e100_s3
+Fixed25,4,supcon,9700,0.1,fixed,,,0.1,0.5,1,81.11,85.28,83.09,0.5793,1.589,8.25,5.49,1241600,620800,"[[0, 128, 9700]]",NVIDIA GeForce RTX 4090,dyn_fixed25_e100_s4
+Early,0,supcon,9700,0.1,early,0.375,0.125,0.1,0.5,1,82.07,86.16,83.8,0.4679,1.3683,8.14,5.49,1241600,931200,"[[0, 192, 4850], [4850, 64, 4850]]",NVIDIA GeForce RTX 4090,dyn_early_e100_s0
+Early,1,supcon,9700,0.1,early,0.375,0.125,0.1,0.5,1,82.43,86.47,83.9,0.4916,1.3578,8.19,5.49,1241600,931200,"[[0, 192, 4850], [4850, 64, 4850]]",NVIDIA GeForce RTX 4090,dyn_early_e100_s1
+Early,2,supcon,9700,0.1,early,0.375,0.125,0.1,0.5,1,81.85,86.03,83.95,0.5017,1.3832,9.68,5.49,1241600,931200,"[[0, 192, 4850], [4850, 64, 4850]]",NVIDIA GeForce RTX 4090,dyn_early_e100_s2
+Early,3,supcon,9700,0.1,early,0.375,0.125,0.1,0.5,1,81.17,85.81,83.95,0.4927,1.4171,8.29,5.49,1241600,931200,"[[0, 192, 4850], [4850, 64, 4850]]",NVIDIA GeForce RTX 4090,dyn_early_e100_s3
+Early,4,supcon,9700,0.1,early,0.375,0.125,0.1,0.5,1,81.36,86.3,83.64,0.5043,1.4324,18.04,3.43,1241600,931200,"[[0, 192, 4850], [4850, 64, 4850]]",NVIDIA GeForce RTX 3090,dyn_early_e100_s4
+Late,0,supcon,9700,0.1,late,0.375,0.125,0.1,0.5,1,80.39,84.92,82.79,0.5024,1.6488,18.91,3.43,1241600,310400,"[[0, 64, 4850], [4850, 192, 4850]]",NVIDIA GeForce RTX 3090,dyn_late_e100_s0
+Late,1,supcon,9700,0.1,late,0.375,0.125,0.1,0.5,1,80.78,84.57,82.85,0.5156,1.6276,13.53,3.43,1241600,310400,"[[0, 64, 4850], [4850, 192, 4850]]",NVIDIA GeForce RTX 3090,dyn_late_e100_s1
+Late,2,supcon,9700,0.1,late,0.375,0.125,0.1,0.5,1,80.97,85.03,83.7,0.5214,1.6497,8.13,5.49,1241600,310400,"[[0, 64, 4850], [4850, 192, 4850]]",NVIDIA GeForce RTX 4090,dyn_late_e100_s2
+Late,3,supcon,9700,0.1,late,0.375,0.125,0.1,0.5,1,80.42,84.35,82.85,0.5104,1.6698,8.28,5.49,1241600,310400,"[[0, 64, 4850], [4850, 192, 4850]]",NVIDIA GeForce RTX 4090,dyn_late_e100_s3
+Late,4,supcon,9700,0.1,late,0.375,0.125,0.1,0.5,1,80.34,85.03,82.26,0.5417,1.7375,13.58,3.43,1241600,310400,"[[0, 64, 4850], [4850, 192, 4850]]",NVIDIA GeForce RTX 3090,dyn_late_e100_s4
+Shuffled,0,supcon,9700,0.1,shuffled,0.375,0.125,0.1,0.5,1,81.89,86.01,83.55,0.538,1.5311,13.6,3.43,1241600,617344,"shuffled(random; high=4850, low=4850)",NVIDIA GeForce RTX 3090,dyn_shuffled_e100_s0
+Shuffled,1,supcon,9700,0.1,shuffled,0.375,0.125,0.1,0.5,1,81.39,85.38,83.76,0.5826,1.5975,15.98,3.43,1241600,623360,"shuffled(random; high=4850, low=4850)",NVIDIA GeForce RTX 3090,dyn_shuffled_e100_s1
+Shuffled,2,supcon,9700,0.1,shuffled,0.375,0.125,0.1,0.5,1,81.34,85.52,84.1,0.5751,1.6236,13.53,3.43,1241600,625024,"shuffled(random; high=4850, low=4850)",NVIDIA GeForce RTX 3090,dyn_shuffled_e100_s2
+Shuffled,3,supcon,9700,0.1,shuffled,0.375,0.125,0.1,0.5,1,82.08,85.72,83.36,0.544,1.5963,8.28,5.49,1241600,617472,"shuffled(random; high=4850, low=4850)",NVIDIA GeForce RTX 4090,dyn_shuffled_e100_s3
+Shuffled,4,supcon,9700,0.1,shuffled,0.375,0.125,0.1,0.5,1,81.39,85.46,83.25,0.5887,1.61,8.46,5.49,1241600,617088,"shuffled(random; high=4850, low=4850)",NVIDIA GeForce RTX 4090,dyn_shuffled_e100_s4
