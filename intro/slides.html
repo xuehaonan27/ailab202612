@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>有限标注下，什么时候多用标签最有效？</title>
+<style>
+  @page { size: 13.333in 7.5in; margin: 0; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: #fff; color: #12263a;
+    font-family: "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Heiti SC", sans-serif;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .slide { width: 13.333in; height: 7.5in; padding: 0.42in 0.62in 0.30in;
+    position: relative; overflow: hidden; page-break-after: always; background: #fff; }
+  .slide:last-child { page-break-after: auto; }
+  h1 { font-size: 43pt; line-height: 1.16; margin: 0.18in 0 0.12in; letter-spacing: -0.5pt; }
+  h2 { font-size: 25pt; line-height: 1.25; margin: 0 0 0.16in; color: #0d2b45; }
+  .kicker { font-size: 12pt; letter-spacing: 1.5pt; color: #2C6FBB; font-weight: 600; }
+  .subtitle { font-size: 20pt; color: #36506a; margin-top: 0.08in; }
+  .question { margin-top: 0.30in; background: #eef4fb; border-left: 0.09in solid #2C6FBB;
+    padding: 0.20in 0.25in; font-size: 19pt; line-height: 1.45; border-radius: 0.06in; }
+  .chips { display: flex; gap: 0.20in; margin-top: 0.32in; }
+  .chip { flex: 1; background: #f5f7fa; border: 0.012in solid #dfe6ee; border-radius: 0.08in;
+    padding: 0.15in 0.18in; }
+  .chip b { display: block; font-size: 26pt; color: #0d2b45; line-height: 1.05; }
+  .chip span { display: block; margin-top: 0.06in; font-size: 12.5pt; color: #53677c; }
+  .footer { position: absolute; left: 0.62in; right: 0.62in; bottom: 0.17in; font-size: 9pt;
+    color: #8a97a8; display: flex; justify-content: space-between; }
+  .two-col { display: flex; gap: 0.34in; }
+  .col-left { flex: 1.28; min-width: 0; }
+  .col-right { flex: 1; min-width: 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 16.5pt; }
+  th { background: #0d2b45; color: #fff; font-weight: 600; padding: 0.11in 0.08in; text-align: center; }
+  td { border-bottom: 0.008in solid #dfe6ee; padding: 0.11in 0.08in; text-align: center; }
+  td.l, th.l { text-align: left; }
+  tr.hl td { background: #eef4fb; font-weight: 700; }
+  .table-note { font-size: 11pt; color: #6b7c8e; margin-top: 0.10in; line-height: 1.4; }
+  .card { background: #f6f8fb; border: 0.012in solid #dfe6ee; border-radius: 0.08in;
+    padding: 0.15in 0.17in; margin-bottom: 0.13in; font-size: 14pt; line-height: 1.42; }
+  .card-label { font-size: 11pt; font-weight: 700; letter-spacing: 0.5pt; color: #2C6FBB; margin-bottom: 0.04in; }
+  .card.gap { background: #fff4e5; border-color: #f2c98c; }
+  .card.gap .card-label { color: #b85c00; }
+  .footnote { position: absolute; left: 0.62in; right: 0.62in; bottom: 0.40in; font-size: 9.5pt; color: #7a8a9b; line-height: 1.35; }
+  .bridge { position: absolute; left: 0.62in; right: 0.62in; bottom: 0.55in; background: #eef4fb; border-left: 0.08in solid #2C6FBB; border-radius: 0.06in; padding: 0.13in 0.20in; }
+  .bridge-label { font-size: 10.5pt; font-weight: 700; color: #2C6FBB; letter-spacing: 0.5pt; }
+  .bridge-main { font-size: 14pt; line-height: 1.35; margin-top: 0.03in; }
+  .bridge-groups { margin-top: 0.07in; font-size: 10.5pt; color: #44576a; }
+  .bridge-groups span { display: inline-block; background: #fff; border: 0.01in solid #d9e3ee; border-radius: 0.20in; padding: 0.02in 0.12in; margin-right: 0.08in; }
+  .pair-img { display: block; margin: 0.02in auto 0; height: 5.82in; max-width: 10.0in; }
+  .caption { text-align: center; font-size: 12.5pt; color: #44576a; margin-top: 0.04in; }
+  .schedule-img { display: block; margin: 0 auto; width: 10.6in; }
+  .results-row { display: flex; gap: 0.35in; align-items: flex-start; margin-top: 0.08in; }
+  .results-table { flex: 1.15; }
+  .results-table table { font-size: 14.5pt; }
+  .results-table th, .results-table td { padding: 0.065in 0.06in; }
+  .big-diff { flex: 0.85; background: #0d2b45; color: #fff; border-radius: 0.08in;
+    padding: 0.12in 0.16in; line-height: 1.3; }
+  .big-diff .big { font-size: 27pt; font-weight: 700; display: block; margin: 0.02in 0 0.02in; }
+  .big-diff .small { font-size: 11.5pt; color: #cfe0f1; }
+  .note { font-size: 11pt; color: #6b7c8e; margin-top: 0.09in; line-height: 1.35; }
+  .finding { display: flex; gap: 0.12in; margin-bottom: 0.18in; font-size: 17pt; line-height: 1.42; }
+  .badge { flex: 0 0 auto; width: 0.10in; height: 0.30in; border-radius: 0.05in; background: #2C6FBB; margin-top: 0.03in; }
+  .badge.orange { background: #D97706; }
+  .badge.gray { background: #7a8a9b; }
+  .panel { background: #f6f8fb; border: 0.012in solid #dfe6ee; border-radius: 0.08in; padding: 0.14in 0.18in; }
+  .panel-title { font-size: 13pt; font-weight: 700; color: #0d2b45; margin: 0.02in 0 0.07in; letter-spacing: 0.4pt; }
+  .panel ul { margin: 0 0 0.12in; padding-left: 0.20in; font-size: 14pt; line-height: 1.42; }
+  .panel li { margin-bottom: 0.04in; }
+  .takeaway { position: absolute; left: 0.62in; right: 0.62in; bottom: 0.44in; background: #eef4fb;
+    border-left: 0.08in solid #2C6FBB; padding: 0.12in 0.18in; font-size: 14.5pt; line-height: 1.35;
+    border-radius: 0.05in; }
+  .small-tag { font-size: 10.5pt; color: #7a8a9b; }
+  .nw { white-space: nowrap; }
+  .preview-line { position: absolute; left: 0.62in; right: 0.62in; bottom: 0.55in; font-size: 13pt; color: #53677c; }
+</style>
+</head>
+<body>
+<section class="slide">
+  <div class="kicker">课程项目 · 选题介绍</div>
+  <h1>有限标注下，<br>什么时候多用标签最有效？</h1>
+  <div class="subtitle">半监督对比学习（SupCon+U）中的批次标注比例时间表</div>
+  <div class="question">
+    同样的 5,000 个标签、同样的 9,700 步、同样的 1,241,600 次标签抽样：<br>
+    标签应该更多出现在训练前期，还是后期？
+  </div>
+  <div class="chips">
+    <div class="chip"><b>50,000</b><span>训练图片</span></div>
+    <div class="chip"><b>5,000</b><span>有标签图片（10%）</span></div>
+    <div class="chip"><b>9,700</b><span>梯度更新步数</span></div>
+    <div class="chip"><b>1,241,600</b><span>累计标签抽样次数</span></div>
+  </div>
+  <div class="preview-line">4 组时间表：Fixed25 · Early · Late · Shuffled　·　5 个种子 · 配对比较</div>
+  <div class="footer"><span>2026 年 12 月</span><span>课程项目选题介绍</span></div>
+</section>
+
+<section class="slide">
+  <h2>已有证据：预算改变排名，但标签该何时多用仍留白</h2>
+  <div class="two-col">
+    <div class="col-left">
+      <table>
+        <thead><tr><th class="l">训练步数</th><th>SimCLR</th><th>SupCon</th><th>SupCon+U</th></tr></thead>
+        <tbody>
+          <tr><td class="l">970</td><td>62.8</td><td>77.8</td><td>73.7</td></tr>
+          <tr><td class="l">9,700</td><td>81.3</td><td>81.5</td><td>80.9</td></tr>
+          <tr class="hl"><td class="l">19,400</td><td>85.8</td><td>81.5</td><td>80.7</td></tr>
+        </tbody>
+      </table>
+      <div class="table-note">LP-5k 测试准确率（%）。短预算下标签进损失更快；长预算下无标签的 SimCLR 反超。<br>
+        作者：CIFAR-10，10% 标签，ResNet-18；970 步 3 个种子，9,700 / 19,400 步 5 个种子。<br>
+        团队复现：970 / 19,400 步趋势一致（seed 0，LP-50k）。</div>
+    </div>
+    <div class="col-right">
+      <div class="card"><div class="card-label">SECTION 6 · 晚而短</div>
+        在 19,400 步 SimCLR 之后短接 485 步 SupCon：<span class="nw">LP-5k</span> 85.8 → 87.7。</div>
+      <div class="card"><div class="card-label">APPENDIX C · 固定比例</div>
+        每批固定 10% / 25% / 50% 标签；验证集上选了 25%。</div>
+    </div>
+  </div>
+  <div class="bridge">
+    <div class="bridge-label">本项目的切入点</div>
+    <div class="bridge-main">在 SupCon+U 中固定 5,000 个标签与 1,241,600 次标签抽样，<b>只改变每批标签比例随训练推进的排布</b>。</div>
+    <div class="bridge-groups"><span>Fixed25</span><span>Early 37.5%→12.5%</span><span>Late 12.5%→37.5%</span><span>Shuffled</span></div>
+  </div>
+  <div class="footer"><span>已有证据</span><span>原论文表 A.6 / Section 6 / Appendix C</span></div>
+</section>
+
+<section class="slide">
+  <h2>三种正样本定义：保留 SupCon+U 的损失，只改批次构成</h2>
+  <img class="pair-img" src="positive_pairs.png" alt="Positive pairs for SimCLR, SupCon and SupCon+U">
+  <div class="footer"><span>正样本配对 · 图中为示意，实际每批 512 张、标注池 5,000 张</span><span>SimCLR · SupCon · SupCon+U</span></div>
+</section>
+
+<section class="slide">
+  <h2>四组时间表：同样的总标签抽样，5 个种子</h2>
+  <img class="schedule-img" src="../figures/schedule.png" alt="Four labeled-share schedules">
+  <div class="results-row">
+    <div class="results-table">
+      <table>
+        <thead><tr><th class="l">组别</th><th>LP-5k (%)，5 seeds</th></tr></thead>
+        <tbody>
+          <tr><td class="l">Fixed25（每批 25%）</td><td>80.96 ± 0.43</td></tr>
+          <tr class="hl"><td class="l">Early（37.5% → 12.5%）</td><td>81.78 ± 0.51</td></tr>
+          <tr><td class="l">Late（12.5% → 37.5%）</td><td>80.58 ± 0.28</td></tr>
+          <tr><td class="l">Shuffled（随机穿插）</td><td>81.62 ± 0.34</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="big-diff">
+      <span class="small">关键配对比较（5 seeds）</span>
+      <span class="big">Early − Late = +1.20 点</span>
+      <span class="small">95% CI [0.65, 1.74]；5/5 个种子为正</span>
+    </div>
+  </div>
+  <div class="note">9,700 步；每批 512；5,000 标签；LP-5k。四组累计标签抽样均为 1,241,600；同 seed 共享标注划分、初始化、增强流和两个池的抽样顺序。作者 Fixed25：80.86 ± 0.54。</div>
+  <div class="footer"><span>设计与初步结果</span><span>4 组 × 5 seeds，配对比较</span></div>
+</section>
+
+<section class="slide">
+  <h2>怎么读：顺序有影响，但严格两段式不是必要条件</h2>
+  <div class="two-col">
+    <div class="col-left">
+      <div class="finding"><span class="badge"></span><span><b>Early − Late = +1.20</b> 点，5/5 个种子为正；Early − Fixed25 = +0.82 点。</span></div>
+      <div class="finding"><span class="badge orange"></span><span><b>Late ≈ Fixed25</b>：差 −0.38 点，±1 点内等价（TOST p=0.008）。后置高标签没有收益。</span></div>
+      <div class="finding"><span class="badge gray"></span><span><b>Early ≈ Shuffled</b>：只差 +0.16 点，±1 点内等价；随机穿插也能拿到大部分收益。</span></div>
+      <div class="finding"><span class="badge"></span><span><b>与论文 Section 6 不矛盾</b>：那里比较标签是否进入损失；这里标签始终在损失里，只改比例随时间的排布。</span></div>
+    </div>
+    <div class="col-right">
+      <div class="panel">
+        <div class="panel-title">限制</div>
+        <ul>
+          <li>只测了 CIFAR-10、ResNet-18、9,700 步、5 个种子。</li>
+          <li>Shuffled − Fixed25 = +0.66，原始 p = 0.053，不能说批次波动本身已被证明。</li>
+          <li>±1 点等价界只给初步判断；CDNV-测试方向一致（Early 1.392，Late 1.667）。</li>
+        </ul>
+        <div class="panel-title">下一步</div>
+        <ul>
+          <li>19,400 步稳健性检查。</li>
+          <li>更多种子 / 数据集，检查结论的适用范围。</li>
+          <li>整理最终报告与逐次实验记录。</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+  <div class="takeaway">当前设置下的答案：让高标签批次更早出现更有效；随机穿插也能拿到大部分收益，严格“前高后低”不是必要条件。</div>
+  <div class="footer"><span>解释与下一步</span><span>初步结果，需更长预算验证</span></div>
+</section>
+</body>
+</html>

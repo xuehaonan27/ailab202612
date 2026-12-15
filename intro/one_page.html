@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>选题说明：有限标注下，什么时候多用标签最有效？</title>
+<style>
+  @page { size: A4; margin: 0; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: #fff; color: #12263a;
+    font-family: "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Heiti SC", sans-serif;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .page { width: 210mm; height: 297mm; padding: 12mm 14mm 10mm; position: relative; overflow: hidden; }
+  .kicker { font-size: 8.5pt; letter-spacing: 1.2pt; color: #2C6FBB; font-weight: 700; }
+  h1 { font-size: 20pt; line-height: 1.25; margin: 2mm 0 1mm; letter-spacing: -0.2pt; }
+  .subtitle { font-size: 10pt; color: #36506a; margin-bottom: 1.2mm; }
+  .meta { font-size: 8.2pt; color: #7a8a9b; border-bottom: 0.4pt solid #dfe6ee; padding-bottom: 2.5mm; margin-bottom: 3mm; }
+  .cols { display: flex; gap: 5.5mm; }
+  .col { flex: 1; min-width: 0; }
+  .col.left { flex: 1.04; }
+  h2 { font-size: 10.5pt; line-height: 1.25; color: #0d2b45; margin: 3.2mm 0 1.2mm; padding-left: 1.8mm; border-left: 1.2mm solid #2C6FBB; }
+  h2:first-child { margin-top: 0; }
+  p { font-size: 9.1pt; line-height: 1.45; margin: 0 0 1.4mm; }
+  ul { margin: 0 0 1.4mm; padding-left: 4.2mm; }
+  li { font-size: 9.1pt; line-height: 1.42; margin-bottom: 0.8mm; }
+  table { width: 100%; border-collapse: collapse; font-size: 8.5pt; margin: 0.8mm 0 1.4mm; }
+  th { background: #0d2b45; color: #fff; font-weight: 600; padding: 1.1mm 1mm; text-align: center; }
+  td { border-bottom: 0.3pt solid #dfe6ee; padding: 1.05mm 1mm; text-align: center; vertical-align: top; }
+  td.l, th.l { text-align: left; }
+  tr.hl td { background: #eef4fb; font-weight: 700; }
+  .note { font-size: 8pt; color: #6b7c8e; line-height: 1.35; margin-top: 0.4mm; }
+  .highlight { background: #eef4fb; border-left: 1.2mm solid #2C6FBB; padding: 1.5mm 2mm; margin: 1.2mm 0 1.8mm; font-size: 9pt; line-height: 1.42; }
+  .footer { position: absolute; left: 14mm; right: 14mm; bottom: 7mm; border-top: 0.4pt solid #dfe6ee; padding-top: 2mm; font-size: 7.6pt; color: #7a8a9b; line-height: 1.35; }
+  .tag { display: inline-block; background: #fff; border: 0.3pt solid #d9e3ee; border-radius: 2mm; padding: 0.4mm 1.3mm; margin: 0.2mm 0.8mm 0.2mm 0; font-size: 8pt; color: #44576a; }
+  .small { font-size: 8pt; color: #6b7c8e; line-height: 1.4; }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="kicker">课程项目 · 选题说明</div>
+  <h1>有限标注下，什么时候多用标签最有效？</h1>
+  <div class="subtitle">半监督对比学习（SupCon+U）中的批次标注比例时间表</div>
+  <div class="meta">2026 年 12 月 · 研究计划与初步结果 · 初步结果截至 12 月 15 日（5 个种子）</div>
+
+  <div class="cols">
+    <div class="col left">
+      <h2>1. 研究问题</h2>
+      <p>CIFAR-10 的 50,000 张训练图片中只有 5,000 张有标签（10%，类别均衡）。训练 9,700 步、每批 512 张、累计标签抽样 1,241,600 次。我们问：在 SupCon+U 的对比损失里，应该让高标签比例更多出现在训练前期，还是后期？</p>
+
+      <h2>2. 已有证据与空白</h2>
+      <ul>
+        <li>原论文（LP-5k）显示训练预算会改变排名：970 步 SimCLR 62.8、SupCon 77.8、SupCon+U 73.7；19,400 步分别为 85.8、81.5、80.7。</li>
+        <li>论文 Section 6：标签晚而短有效——19,400 步 SimCLR 后短接 485 步 SupCon，LP-5k 从 85.8 到 87.7。Appendix C 比较每批固定 10% / 25% / 50% 标签，验证集上选 25%。</li>
+        <li>尚未回答：在 SupCon+U 中，标签始终在损失里、累计标签抽样固定时，只改变每批标签比例随时间的排布。</li>
+      </ul>
+
+      <h2>3. 四组设计（每批 512 张）</h2>
+      <table>
+        <thead><tr><th class="l">组别</th><th>每批标签比例</th><th>每批标签张数</th><th class="l">安排</th></tr></thead>
+        <tbody>
+          <tr><td class="l">Fixed25</td><td>25%</td><td>128</td><td class="l">全程固定</td></tr>
+          <tr class="hl"><td class="l">Early</td><td>37.5% → 12.5%</td><td>192 → 64</td><td class="l">前 / 后各 4,850 步</td></tr>
+          <tr><td class="l">Late</td><td>12.5% → 37.5%</td><td>64 → 192</td><td class="l">前 / 后各 4,850 步</td></tr>
+          <tr><td class="l">Shuffled</td><td>高、低随机穿插</td><td>192 / 64</td><td class="l">各 4,850 步</td></tr>
+        </tbody>
+      </table>
+      <div class="note">四组累计标签抽样均为 1,241,600 次；使用的不同标注图片仍只有 5,000 张。</div>
+
+      <h2>4. 比较与评估</h2>
+      <ul>
+        <li>5 个种子（0–4）。预先计划的主比较：Early−Late、Early−Fixed25、Late−Fixed25；配对 bootstrap，三个主比较做 Holm 校正。</li>
+        <li>同一种子固定一份标注划分；四组共享初始化、增强流，以及标注池 / 无标签池的打乱顺序（独立 RNG 流，<span style="white-space:nowrap">--pair_streams 1</span>）。</li>
+        <li>训练配方保持作者实现：ResNet-18、SGD、cosine + 5% warmup，τ<sub>l</sub>=0.1、τ<sub>u</sub>=0.5。主指标 LP-5k：冻结编码器，仅用 5,000 个标签训练线性分类器；辅以 CDNV 与训练成本。测试集只作最终评估。</li>
+      </ul>
+    </div>
+
+    <div class="col right">
+      <h2>5. 初步结果（9,700 步，5 seeds，LP-5k %）</h2>
+      <table>
+        <thead><tr><th class="l">组别</th><th>均值 ± 标准差</th></tr></thead>
+        <tbody>
+          <tr><td class="l">Fixed25</td><td>80.96 ± 0.43</td></tr>
+          <tr class="hl"><td class="l">Early</td><td>81.78 ± 0.51</td></tr>
+          <tr><td class="l">Late</td><td>80.58 ± 0.28</td></tr>
+          <tr><td class="l">Shuffled</td><td>81.62 ± 0.34</td></tr>
+        </tbody>
+      </table>
+      <div class="note">作者 Fixed25（5 seeds）为 80.86 ± 0.54；作者与团队的基线复现见 RESULTS.md。</div>
+
+      <h2>6. 结果解读</h2>
+      <ul>
+        <li><b>Early − Late = +1.20 点</b>（95% CI 0.65 到 1.74；5/5 种子为正；Holm p=0.00015）；Early − Fixed25 = +0.82（Holm p=0.029）。早期多用标签更好。</li>
+        <li><b>Late − Fixed25 = −0.38</b>（不显著；TOST ±1 点 p=0.008，可认为等价）。后期多用标签没有收益。</li>
+        <li><b>Early ≈ Shuffled</b>：差 +0.16（TOST ±1 点 p=0.008）；Shuffled − Fixed25 = +0.66，原始 p=0.053。随机穿插也能拿到大部分收益；但“批次波动本身有帮助”尚未确立。</li>
+        <li>CDNV-测试：Early 1.392 &lt; Fixed25 1.591 &lt; Late 1.667，方向与 LP-5k 一致。</li>
+        <li>与论文 Section 6 的关系：Section 6 比较标签是否进入损失；本实验标签始终在损失中，只改变批次比例的时间表。</li>
+      </ul>
+
+      <h2>7. 判断与下一步</h2>
+      <ul>
+        <li>若 Early 在更多种子下仍高于 Late 与 Fixed25，支持“前期加强监督”；若结果随种子反转，则报告未观察到稳定收益。</li>
+        <li>限制：仅 CIFAR-10、ResNet-18、9,700 步、5 seeds；±1 点等价界和少量种子只适合初步判断。</li>
+        <li>下一步：预算允许时把四组扩展到 19,400 步；报告逐次记录、CDNV 与训练成本，整理最终报告。</li>
+      </ul>
+
+      <div class="highlight">当前设置下的答案：让高标签批次更早出现更有效；随机穿插也能拿到大部分收益，严格“前高后低”不是必要条件。</div>
+      <div class="small">已完成的核对：从作者公开 results 复算论文表 A.6 的 9 个格；团队复现 SimCLR / SupCon 在 970 与 19,400 步的趋势（seed 0）。</div>
+    </div>
+  </div>
+
+  <div class="footer">
+    数据：CIFAR-10（官方 tarball）；论文 arXiv:2612.02929v1；作者仓库 commit <span style="white-space:nowrap">210af00</span>。<br>
+    详细记录：<span style="white-space:nowrap">RESULTS.md</span>、<span style="white-space:nowrap">results/course_main_s5_runs.csv</span>；图：<span style="white-space:nowrap">figures/schedule.png</span>、<span style="white-space:nowrap">intro/positive_pairs.png</span>；代码补丁：<span style="white-space:nowrap">code/course_dynamic_schedule.patch</span>。
+  </div>
+</div>
+</body>
+</html>

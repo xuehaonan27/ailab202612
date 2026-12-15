@@ -6,6 +6,8 @@
 2.11.0+cu126；数据为官方 CIFAR-10（tarball MD5 `c58f30108f718f92721af3b95e74349a`）；
 硬件为 2×RTX 4090 + 2×RTX 3090。
 
+选题介绍材料（5 页幻灯片、一页选题说明、正样本配对示意图、讲稿）见 [intro/README.md](intro/README.md)。
+
 **更正记录** 第一轮 20 次主实验漏掉了 `--temperature_unlabeled 0.5`（README 规定的
 无标签样本温度），结果因此偏低约 6 个点，已整体移入 `results/invalid_tau0p1/` 并作废。
 下面的数字全部来自修正后的重跑。修正后另做了 970 步检查：Fixed25 的 LP-5k 为 73.23，
