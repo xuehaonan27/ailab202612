@@ -1,9 +1,9 @@
 diff --git a/dlt/schedule.py b/dlt/schedule.py
 new file mode 100644
-index 0000000..ceaf491
+index 0000000000000000000000000000000000000000..8dc93f66be8d0d23132d5a00c88e82afd8796ffe
 --- /dev/null
 +++ b/dlt/schedule.py
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,90 @@
 +"""Batch-composition schedules for the SupCon+U union objective.
 +
 +The author's code fixes the share of labeled images per batch
@@ -13,28 +13,35 @@ index 0000000..ceaf491
 +
 +    fixed     n_lab = share * B for every step
 +    early     n_lab = hi for the first k steps, lo afterwards
-+    late      n_lab = lo for the first k steps, hi afterwards
++    late      n_lab = hi for the final k steps, lo beforehand
 +    shuffled  the same multiset of hi/lo steps as early/late, in random order
 +
-+``k = round(switch_frac * total_steps)``; with the default ``switch_frac=0.5``
-+the two segments have equal length, so early and late differ only in order.
-+All four schedules are checked to draw the same total number of labeled
-+images per batch: ``sum(n_lab)`` is equal to ``total_steps * n_fixed`` when
-+``n_fixed`` is the average of ``hi`` and ``lo``.
++``switch_frac`` is the fraction of steps spent at the high share in either
++order. It must give an integer k. For a matched fixed control, use the
++weighted mean of the two rounded counts (128 for the course experiment).
 +"""
++
++import math
 +
 +import numpy as np
 +
 +SCHEDULES = ("fixed", "early", "late", "shuffled")
 +
 +
++def lr_at(step, total, base, warmup, schedule="cosine"):
++    if step < warmup:
++        return base * (step + 1) / warmup
++    if schedule == "constant":
++        return base
++    return 0.5 * base * (1 + math.cos(math.pi * (step - warmup) / max(1, total - warmup)))
++
++
 +def _count(share, batch_size, what):
 +    if share is None:
 +        raise ValueError(f"{what} is required")
-+    n = int(round(float(share) * batch_size))
-+    if not 0 <= n <= batch_size:
-+        raise ValueError(f"{what}={share} gives {n} labeled images for batch size {batch_size}")
-+    return n
++    if not 0 <= share <= 1:
++        raise ValueError(f"{what} must be in [0, 1]")
++    return int(round(share * batch_size))
 +
 +
 +def labeled_counts(total_steps, batch_size, schedule="fixed", labeled_share=None,
@@ -42,20 +49,30 @@ index 0000000..ceaf491
 +    """Number of labeled images in every batch, as an int array of length total_steps."""
 +    if schedule not in SCHEDULES:
 +        raise ValueError(f"unknown schedule {schedule!r}; expected one of {SCHEDULES}")
-+    if total_steps < 1:
-+        raise ValueError("total_steps must be positive")
++    for name, value in (("total_steps", total_steps), ("batch_size", batch_size)):
++        if not isinstance(value, (int, np.integer)) or value < 1:
++            raise ValueError(f"{name} must be a positive integer")
 +
 +    if schedule == "fixed":
++        if labeled_share_hi is not None or labeled_share_lo is not None or switch_frac != 0.5:
++            raise ValueError("fixed schedules use only labeled_share")
 +        n = _count(labeled_share, batch_size, "labeled_share")
 +        return np.full(total_steps, n, dtype=np.int64)
 +
++    if labeled_share is not None:
++        raise ValueError("use labeled_share_hi and labeled_share_lo instead of labeled_share")
 +    n_hi = _count(labeled_share_hi, batch_size, "labeled_share_hi")
 +    n_lo = _count(labeled_share_lo, batch_size, "labeled_share_lo")
-+    if n_hi == n_lo:
-+        raise ValueError("labeled_share_hi and labeled_share_lo give the same per-batch count")
-+    k = int(round(float(switch_frac) * total_steps))
-+    if not 0 <= k <= total_steps:
-+        raise ValueError(f"switch_frac={switch_frac} gives {k} of {total_steps} steps")
++    if n_hi <= n_lo:
++        raise ValueError("labeled_share_hi must exceed labeled_share_lo after rounding")
++    if not 0 < switch_frac < 1:
++        raise ValueError("switch_frac must be strictly between 0 and 1")
++    high_steps = switch_frac * total_steps
++    k = round(high_steps)
++    if not 0 < k < total_steps or not math.isclose(high_steps, k, rel_tol=0, abs_tol=1e-9):
++        raise ValueError("switch_frac must give an integer number of high steps (0.5 needs even total_steps)")
++    if (k * n_hi + (total_steps - k) * n_lo) % total_steps:
++        raise ValueError("rounded counts have no budget-matched integer fixed control")
 +    hi, lo = np.full(k, n_hi, dtype=np.int64), np.full(total_steps - k, n_lo, dtype=np.int64)
 +
 +    if schedule == "early":
@@ -78,22 +95,22 @@ index 0000000..ceaf491
 +            out.append([i, n, 1])
 +    return out
 diff --git a/dlt/train.py b/dlt/train.py
-index 2f1ccd0..406e045 100644
+index 2f1ccd0ca24fb9c542f7592420020f2f0aee8d01..06e05286ac68643fc641788ef6ead540299a5e1c 100644
 --- a/dlt/train.py
 +++ b/dlt/train.py
 @@ -38,6 +38,7 @@ from .evaluate import evaluate_encoder, geometry, knn_predict, to_numpy_preds
  from .gpu_aug import GPUAugment, sup_pipeline
  from .losses import grouped_contrastive_loss, make_groups, negative_cosine
  from .models import BYOLModel, Classifier, ContrastiveModel, SimSiamModel, extract_features
-+from .schedule import labeled_counts, segments
- 
++from .schedule import SCHEDULES, labeled_counts, lr_at, segments
+
  DEFAULTS = {
      # method: (lr at batch 512, weight decay, temperature)
-@@ -64,6 +65,18 @@ def parse_args(argv=None):
+@@ -64,9 +65,22 @@ def parse_args(argv=None):
      p.add_argument("--pool_file", default=None, help=".npy with the indices of the labeled images")
      p.add_argument("--labeled_share", type=float, default=None,
                     help="supcon with --pool all: fraction of every batch drawn from the labeled images")
-+    p.add_argument("--labeled_schedule", default="fixed", choices=["fixed", "early", "late", "shuffled"],
++    p.add_argument("--labeled_schedule", choices=SCHEDULES,
 +                   help="supcon with --pool all: how the labeled share changes over training "
 +                        "(fixed: --labeled_share; early/late: --labeled_share_hi/lo; shuffled: both, random order)")
 +    p.add_argument("--labeled_share_hi", type=float, default=None,
@@ -101,14 +118,62 @@ index 2f1ccd0..406e045 100644
 +    p.add_argument("--labeled_share_lo", type=float, default=None,
 +                   help="labeled share per batch for the low-label phase of early/late/shuffled")
 +    p.add_argument("--switch_frac", type=float, default=0.5,
-+                   help="fraction of steps before the share switches (default 0.5: two equal phases)")
-+    p.add_argument("--pair_streams", type=int, default=0,
-+                   help="give the labeled pool, unlabeled pool and augmentation their own RNG streams, "
-+                        "all seeded with --seed, so different schedules of one seed are paired step by step")
++                   help="fraction of high-share steps, at the start for early and the end for late")
++    p.add_argument("--pair_streams", type=int, choices=[0, 1], default=0,
++                   help="1 gives each pool and augmentation a separate generator with the same seed")
      p.add_argument("--epochs", type=float, default=100.0)
      p.add_argument("--batch_size", type=int, default=512)
      p.add_argument("--lr", type=float, default=None)
-@@ -164,21 +177,44 @@ def main(argv=None):
++    p.add_argument("--lr_schedule", choices=["cosine", "constant"], default="cosine",
++                   help="after warmup, use the original cosine decay or keep the base learning rate")
+     p.add_argument("--wd", type=float, default=None)
+     p.add_argument("--temperature", type=float, default=None)
+     p.add_argument("--temperature_unlabeled", type=float, default=None,
+@@ -85,6 +99,18 @@ def parse_args(argv=None):
+     p.add_argument("--force", action="store_true")
+     p.add_argument("--no_save_ckpt", action="store_true")
+     args = p.parse_args(argv)
++    if args.batch_size < 1 or not math.isfinite(args.epochs) or args.epochs <= 0:
++        p.error("--batch_size and --epochs must be positive")
++    if not 0 <= args.warmup_frac <= 1:
++        p.error("--warmup_frac must be in [0, 1]")
++    if args.labeled_schedule == "fixed" and args.labeled_share is None:
++        p.error("an explicit fixed schedule requires --labeled_share")
++    args.labeled_schedule = args.labeled_schedule or "fixed"
++    if args.labeled_schedule == "fixed":
++        if args.labeled_share_hi is not None or args.labeled_share_lo is not None or args.switch_frac != 0.5:
++            p.error("fixed schedules use only --labeled_share")
++    elif args.labeled_share is not None or args.labeled_share_hi is None or args.labeled_share_lo is None:
++        p.error("dynamic schedules require --labeled_share_hi and --labeled_share_lo without --labeled_share")
+     lr, wd, temp = DEFAULTS[args.method]
+     if args.lr is None:
+         args.lr = lr * args.batch_size / 512
+@@ -97,10 +123,15 @@ def parse_args(argv=None):
+     return args
+
+
+-def lr_at(step, total, base, warmup):
+-    if step < warmup:
+-        return base * (step + 1) / warmup
+-    return 0.5 * base * (1 + math.cos(math.pi * (step - warmup) / max(1, total - warmup)))
++def counts_for_run(args, total_steps, n_labeled, n_images):
++    # Omitting a share uses the original uniform sampler. Explicit zero uses only unlabeled images.
++    if args.labeled_schedule == "fixed" and args.labeled_share is None:
++        return None
++    if args.method != "supcon" or args.pool != "all" or not 0 < n_labeled < n_images:
++        raise ValueError("a labeled-share schedule needs --method supcon --pool all and two nonempty pools")
++    return labeled_counts(total_steps, args.batch_size, args.labeled_schedule,
++                          labeled_share=args.labeled_share, labeled_share_hi=args.labeled_share_hi,
++                          labeled_share_lo=args.labeled_share_lo, switch_frac=args.switch_frac, seed=args.seed)
+
+
+ def main(argv=None):
+@@ -161,24 +192,42 @@ def main(argv=None):
+
+     B = args.batch_size
+     total_steps = int(round(args.epochs * (N // B)))
++    if total_steps < 1:
++        raise ValueError("training budget gives zero steps")
      warmup = max(1, int(args.warmup_frac * total_steps))
      print(f"[run] {args.name}: {args.method} | pool {len(pool_idx)} | labeled {len(labeled_idx)} | "
            f"{total_steps} steps | lr {args.lr} wd {args.wd} tau {args.temperature}", flush=True)
@@ -123,17 +188,8 @@ index 2f1ccd0..406e045 100644
 +    else:
 +        gen_aug = gen_lab = gen_unl = gen
 +
-+    mixed = args.method == "supcon" and args.pool == "all" and 0 < len(labeled_idx) < N
-+    uses_schedule = mixed and (args.labeled_share or args.labeled_schedule != "fixed")
-+    n_lab_seq = None
-+    if args.labeled_schedule != "fixed" and not mixed:
-+        raise ValueError("a labeled-share schedule needs --method supcon --pool all and 0 < label fraction < 1")
-+    if uses_schedule:
-+        n_lab_seq = labeled_counts(total_steps, B, args.labeled_schedule,
-+                                   labeled_share=args.labeled_share,
-+                                   labeled_share_hi=args.labeled_share_hi,
-+                                   labeled_share_lo=args.labeled_share_lo,
-+                                   switch_frac=args.switch_frac, seed=args.seed)
++    n_lab_seq = counts_for_run(args, total_steps, len(labeled_idx), N)
++    if n_lab_seq is not None:
          unl_idx = np.setdiff1d(np.arange(N), labeled_idx)
 -        samplers = [(IndexSampler(labeled_idx, n_lab, gen, dev), n_lab),
 -                    (IndexSampler(unl_idx, B - n_lab, gen, dev), B - n_lab)]
@@ -149,21 +205,27 @@ index 2f1ccd0..406e045 100644
 +
 +        def next_batch(step=None):
 +            return samplers[0].next(B)
- 
+
 -    def next_batch():
 -        return torch.cat([s.next(n) for s, n in samplers])
-+    if n_lab_seq is not None:
-+        print(f"[schedule] {args.labeled_schedule}: {segments(n_lab_seq)} | "
++    schedule_segments = segments(n_lab_seq) if n_lab_seq is not None else None
++    if schedule_segments:
++        summary = schedule_segments if len(schedule_segments) <= 8 else f"{len(schedule_segments)} segments"
++        print(f"[schedule] {args.labeled_schedule}: {summary} | "
 +              f"labeled draws {int(n_lab_seq.sum())}", flush=True)
- 
+
      # ---- model
 -    aug = GPUAugment(sup_pipeline(X.shape[-1]) if args.method == "ce" else args.aug, data["mean"], data["std"], dev, gen)
 +    aug = GPUAugment(sup_pipeline(X.shape[-1]) if args.method == "ce" else args.aug, data["mean"], data["std"], dev, gen_aug)
      if args.method in ("simclr", "supcon"):
          model = ContrastiveModel(args.backbone)
      elif args.method == "simsiam":
-@@ -231,7 +267,7 @@ def main(argv=None):
-         lr = lr_at(step, total_steps, args.lr, warmup)
+@@ -228,10 +277,10 @@ def main(argv=None):
+     t0 = time.time()
+     model.train()
+     for step in range(total_steps):
+-        lr = lr_at(step, total_steps, args.lr, warmup)
++        lr = lr_at(step, total_steps, args.lr, warmup, args.lr_schedule)
          for gr in opt.param_groups:
              gr["lr"] = lr if gr["decay"] else args.lr
 -        idx = next_batch()
@@ -171,20 +233,20 @@ index 2f1ccd0..406e045 100644
          xb = X[idx]
          # forward passes run in mixed precision; every loss is computed in float32
          n = idx.shape[0]
-@@ -288,6 +324,7 @@ def main(argv=None):
+@@ -288,6 +337,7 @@ def main(argv=None):
                    f"({time.time() - t0:.0f}s)", flush=True)
      torch.cuda.synchronize()
      train_time = time.time() - t0
 +    train_peak_memory_gb = torch.cuda.max_memory_allocated() / 2 ** 30
- 
+
      # ---- evaluation
      model.eval()
-@@ -305,7 +342,10 @@ def main(argv=None):
- 
+@@ -305,7 +355,10 @@ def main(argv=None):
+
      result = {
          "name": args.name, "args": vars(args), "n_pool": int(len(pool_idx)), "n_labeled": int(len(labeled_idx)),
 +        "labeled_draws_total": int(n_lab_seq.sum()) if n_lab_seq is not None else None,
-+        "labeled_segments": segments(n_lab_seq) if n_lab_seq is not None else None,
++        "labeled_segments": schedule_segments,
          "steps": total_steps, "train_time_s": train_time, "eval_time_s": time.time() - t1,
 +        "train_peak_memory_gb": train_peak_memory_gb,
          "final_loss": loss_log[-1][1], "loss_log": loss_log, "knn_curve": curve, "geom_curve": geom_curve,
@@ -192,7 +254,7 @@ index 2f1ccd0..406e045 100644
          "torch": torch.__version__, "gpu": torch.cuda.get_device_name(0),
 diff --git a/jobs/course_baselines.txt b/jobs/course_baselines.txt
 new file mode 100644
-index 0000000..a52b800
+index 0000000000000000000000000000000000000000..a52b8000f298fba7b4c36a85ae90838fda8b9e9e
 --- /dev/null
 +++ b/jobs/course_baselines.txt
 @@ -0,0 +1,6 @@
@@ -204,7 +266,7 @@ index 0000000..a52b800
 +--name team_supcon_e200_s0 --method supcon --pool labeled --label_fraction 0.1 --epochs 200 --seed 0
 diff --git a/jobs/course_main_s3.txt b/jobs/course_main_s3.txt
 new file mode 100644
-index 0000000..e891bb2
+index 0000000000000000000000000000000000000000..e891bb24007a6be61d1a86c28d38668b288d6ba6
 --- /dev/null
 +++ b/jobs/course_main_s3.txt
 @@ -0,0 +1,15 @@
@@ -225,7 +287,7 @@ index 0000000..e891bb2
 +--name dyn_shuffled_e100_s2 --method supcon --pool all --temperature_unlabeled 0.5 --label_fraction 0.1 --pair_streams 1 --epochs 100 --labeled_schedule shuffled --labeled_share_hi 0.375 --labeled_share_lo 0.125 --seed 2
 diff --git a/jobs/course_main_s5.txt b/jobs/course_main_s5.txt
 new file mode 100644
-index 0000000..7ef4228
+index 0000000000000000000000000000000000000000..7ef4228c87aeee2ca75db7351c0b6d879a4b245c
 --- /dev/null
 +++ b/jobs/course_main_s5.txt
 @@ -0,0 +1,23 @@
@@ -252,105 +314,49 @@ index 0000000..7ef4228
 +--name dyn_shuffled_e100_s2 --method supcon --pool all --temperature_unlabeled 0.5 --label_fraction 0.1 --pair_streams 1 --epochs 100 --labeled_schedule shuffled --labeled_share_hi 0.375 --labeled_share_lo 0.125 --seed 2
 +--name dyn_shuffled_e100_s3 --method supcon --pool all --temperature_unlabeled 0.5 --label_fraction 0.1 --pair_streams 1 --epochs 100 --labeled_schedule shuffled --labeled_share_hi 0.375 --labeled_share_lo 0.125 --seed 3
 +--name dyn_shuffled_e100_s4 --method supcon --pool all --temperature_unlabeled 0.5 --label_fraction 0.1 --pair_streams 1 --epochs 100 --labeled_schedule shuffled --labeled_share_hi 0.375 --labeled_share_lo 0.125 --seed 4
-diff --git a/jobs/shards/course_baselines_g0.txt b/jobs/shards/course_baselines_g0.txt
-new file mode 100644
-index 0000000..822b5e4
---- /dev/null
-+++ b/jobs/shards/course_baselines_g0.txt
-@@ -0,0 +1,2 @@
-+# baseline shard for CUDA_VISIBLE_DEVICES=0
-+--name team_simclr_e200_s0 --method simclr --pool all --epochs 200 --seed 0
-diff --git a/jobs/shards/course_baselines_g1.txt b/jobs/shards/course_baselines_g1.txt
-new file mode 100644
-index 0000000..45accba
---- /dev/null
-+++ b/jobs/shards/course_baselines_g1.txt
-@@ -0,0 +1,2 @@
-+# baseline shard for CUDA_VISIBLE_DEVICES=1
-+--name team_supcon_e200_s0 --method supcon --pool labeled --label_fraction 0.1 --epochs 200 --seed 0
-diff --git a/jobs/shards/course_baselines_g2.txt b/jobs/shards/course_baselines_g2.txt
-new file mode 100644
-index 0000000..9bd2a4e
---- /dev/null
-+++ b/jobs/shards/course_baselines_g2.txt
-@@ -0,0 +1,2 @@
-+# baseline shard for CUDA_VISIBLE_DEVICES=2
-+--name team_supcon_e10_s0 --method supcon --pool labeled --label_fraction 0.1 --epochs 10 --seed 0
-diff --git a/jobs/shards/course_main_s5_g0.txt b/jobs/shards/course_main_s5_g0.txt
-new file mode 100644
-index 0000000..09e9116
---- /dev/null
-+++ b/jobs/shards/course_main_s5_g0.txt
-@@ -0,0 +1,7 @@
-+# main experiment shard for CUDA_VISIBLE_DEVICES=0
-+--name dyn_fixed25_e100_s0 --method supcon --pool all --temperature_unlabeled 0.5 --label_fraction 0.1 --pair_streams 1 --epochs 100 --labeled_share 0.25 --labeled_schedule fixed --seed 0
-+--name dyn_early_e100_s1 --method supcon --pool all --temperature_unlabeled 0.5 --label_fraction 0.1 --pair_streams 1 --epochs 100 --labeled_schedule early --labeled_share_hi 0.375 --labeled_share_lo 0.125 --seed 1
-+--name dyn_late_e100_s2 --method supcon --pool all --temperature_unlabeled 0.5 --label_fraction 0.1 --pair_streams 1 --epochs 100 --labeled_schedule late --labeled_share_hi 0.375 --labeled_share_lo 0.125 --seed 2
-+--name dyn_shuffled_e100_s3 --method supcon --pool all --temperature_unlabeled 0.5 --label_fraction 0.1 --pair_streams 1 --epochs 100 --labeled_schedule shuffled --labeled_share_hi 0.375 --labeled_share_lo 0.125 --seed 3
-+--name dyn_fixed25_e100_s4 --method supcon --pool all --temperature_unlabeled 0.5 --label_fraction 0.1 --pair_streams 1 --epochs 100 --labeled_share 0.25 --labeled_schedule fixed --seed 4
-+--name dyn_early_e100_s0 --method supcon --pool all --temperature_unlabeled 0.5 --label_fraction 0.1 --pair_streams 1 --epochs 100 --labeled_schedule early --labeled_share_hi 0.375 --labeled_share_lo 0.125 --seed 0
-diff --git a/jobs/shards/course_main_s5_g1.txt b/jobs/shards/course_main_s5_g1.txt
-new file mode 100644
-index 0000000..63aa52b
---- /dev/null
-+++ b/jobs/shards/course_main_s5_g1.txt
-@@ -0,0 +1,7 @@
-+# main experiment shard for CUDA_VISIBLE_DEVICES=1
-+--name dyn_fixed25_e100_s1 --method supcon --pool all --temperature_unlabeled 0.5 --label_fraction 0.1 --pair_streams 1 --epochs 100 --labeled_share 0.25 --labeled_schedule fixed --seed 1
-+--name dyn_early_e100_s2 --method supcon --pool all --temperature_unlabeled 0.5 --label_fraction 0.1 --pair_streams 1 --epochs 100 --labeled_schedule early --labeled_share_hi 0.375 --labeled_share_lo 0.125 --seed 2
-+--name dyn_late_e100_s3 --method supcon --pool all --temperature_unlabeled 0.5 --label_fraction 0.1 --pair_streams 1 --epochs 100 --labeled_schedule late --labeled_share_hi 0.375 --labeled_share_lo 0.125 --seed 3
-+--name dyn_shuffled_e100_s4 --method supcon --pool all --temperature_unlabeled 0.5 --label_fraction 0.1 --pair_streams 1 --epochs 100 --labeled_schedule shuffled --labeled_share_hi 0.375 --labeled_share_lo 0.125 --seed 4
-+--name dyn_fixed25_e100_s2 --method supcon --pool all --temperature_unlabeled 0.5 --label_fraction 0.1 --pair_streams 1 --epochs 100 --labeled_share 0.25 --labeled_schedule fixed --seed 2
-+--name dyn_early_e100_s3 --method supcon --pool all --temperature_unlabeled 0.5 --label_fraction 0.1 --pair_streams 1 --epochs 100 --labeled_schedule early --labeled_share_hi 0.375 --labeled_share_lo 0.125 --seed 3
-diff --git a/jobs/shards/course_main_s5_g2.txt b/jobs/shards/course_main_s5_g2.txt
-new file mode 100644
-index 0000000..991ff8a
---- /dev/null
-+++ b/jobs/shards/course_main_s5_g2.txt
-@@ -0,0 +1,5 @@
-+# main experiment shard for CUDA_VISIBLE_DEVICES=2
-+--name dyn_fixed25_e100_s3 --method supcon --pool all --temperature_unlabeled 0.5 --label_fraction 0.1 --pair_streams 1 --epochs 100 --labeled_share 0.25 --labeled_schedule fixed --seed 3
-+--name dyn_early_e100_s4 --method supcon --pool all --temperature_unlabeled 0.5 --label_fraction 0.1 --pair_streams 1 --epochs 100 --labeled_schedule early --labeled_share_hi 0.375 --labeled_share_lo 0.125 --seed 4
-+--name dyn_late_e100_s0 --method supcon --pool all --temperature_unlabeled 0.5 --label_fraction 0.1 --pair_streams 1 --epochs 100 --labeled_schedule late --labeled_share_hi 0.375 --labeled_share_lo 0.125 --seed 0
-+--name dyn_shuffled_e100_s1 --method supcon --pool all --temperature_unlabeled 0.5 --label_fraction 0.1 --pair_streams 1 --epochs 100 --labeled_schedule shuffled --labeled_share_hi 0.375 --labeled_share_lo 0.125 --seed 1
-diff --git a/jobs/shards/course_main_s5_g3.txt b/jobs/shards/course_main_s5_g3.txt
-new file mode 100644
-index 0000000..fb4db98
---- /dev/null
-+++ b/jobs/shards/course_main_s5_g3.txt
-@@ -0,0 +1,5 @@
-+# main experiment shard for CUDA_VISIBLE_DEVICES=3
-+--name dyn_late_e100_s1 --method supcon --pool all --temperature_unlabeled 0.5 --label_fraction 0.1 --pair_streams 1 --epochs 100 --labeled_schedule late --labeled_share_hi 0.375 --labeled_share_lo 0.125 --seed 1
-+--name dyn_late_e100_s4 --method supcon --pool all --temperature_unlabeled 0.5 --label_fraction 0.1 --pair_streams 1 --epochs 100 --labeled_schedule late --labeled_share_hi 0.375 --labeled_share_lo 0.125 --seed 4
-+--name dyn_shuffled_e100_s0 --method supcon --pool all --temperature_unlabeled 0.5 --label_fraction 0.1 --pair_streams 1 --epochs 100 --labeled_schedule shuffled --labeled_share_hi 0.375 --labeled_share_lo 0.125 --seed 0
-+--name dyn_shuffled_e100_s2 --method supcon --pool all --temperature_unlabeled 0.5 --label_fraction 0.1 --pair_streams 1 --epochs 100 --labeled_schedule shuffled --labeled_share_hi 0.375 --labeled_share_lo 0.125 --seed 2
 diff --git a/scripts/course_baseline_figure.py b/scripts/course_baseline_figure.py
 new file mode 100644
-index 0000000..76d0fbd
+index 0000000000000000000000000000000000000000..f6fb8443f3167c3e83acdac3c681b1576ce0da28
 --- /dev/null
 +++ b/scripts/course_baseline_figure.py
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,62 @@
 +"""Author vs team baseline trend (SimCLR vs SupCon at 970 and 19,400 steps).
 +
 +    python scripts/course_baseline_figure.py --out results/course_figures/baselines.png
 +"""
 +import argparse
 +import csv
-+import os
++from pathlib import Path
 +
 +import matplotlib
 +matplotlib.use("Agg")
 +import matplotlib.pyplot as plt
 +
-+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-+p = argparse.ArgumentParser()
-+p.add_argument("--out", default="results/course_figures/baselines.png")
++ROOT = Path(__file__).resolve().parents[1]
++p = argparse.ArgumentParser(description=__doc__)
++p.add_argument("--csv", type=Path, default=ROOT / "results/course_baselines.csv")
++p.add_argument("--out", type=Path)
 +args = p.parse_args()
-+rows = list(csv.DictReader(open(os.path.join(ROOT, "results", "course_baselines.csv"))))
++out = args.out or args.csv.parent / "course_figures/baselines.png"
++budgets = [970, 19400]
++colors = {"SimCLR": "#2166ac", "SupCon": "#b33c31"}
++try:
++    with args.csv.open(newline="", encoding="utf-8-sig") as f:
++        rows = list(csv.DictReader(f))
++    if sorted((r["method"], int(r["steps"])) for r in rows) != sorted(
++            (m, b) for m in colors for b in budgets):
++        raise ValueError("expected one row per method and budget")
++    for row in rows:
++        if int(row["author_n_seeds"]) != (3 if int(row["steps"]) == 970 else 5):
++            raise ValueError("incorrect author seed count")
++        for prefix in ("author_mean_", "author_sd_", "team_"):
++            for key in ("lp5k", "lp50k"):
++                if not 0 <= float(row[prefix + key]) <= 100:
++                    raise ValueError(f"invalid {prefix}{key}")
++except (OSError, KeyError, TypeError, ValueError, csv.Error) as exc:
++    p.exit(1, f"Check {args.csv} or run course_baseline_table.py first. {exc}\n")
 +
 +fig, axes = plt.subplots(1, 2, figsize=(10, 3.6))
-+budgets = [970, 19400]
-+colors = {"SimCLR": "#1f77b4", "SupCon": "#d62728"}
 +for ax, key in zip(axes, ("lp50k", "lp5k")):
 +    for method in ("SimCLR", "SupCon"):
 +        sel = [r for r in rows if r["method"] == method]
@@ -364,543 +370,1255 @@ index 0000000..76d0fbd
 +        ax.plot(x, team, color=colors[method], ls="none", marker="D", ms=7, mfc="white",
 +                label=f"team {method} (seed 0)")
 +    ax.set_xscale("log")
-+    ax.set_xticks(budgets); ax.set_xticklabels(["970", "19,400"])
-+    ax.set_xlabel("gradient steps"); ax.set_ylabel(f"{'LP-50k' if key == 'lp50k' else 'LP-5k'} (%)")
-+    ax.set_title(f"{'LP-50k' if key == 'lp50k' else 'LP-5k'}: author vs team")
++    ax.set_xticks(budgets, ["970", "19,400"])
++    ax.set_xlabel("Gradient steps")
++    ax.set_ylabel("Test accuracy (%)")
++    ax.set_title("LP-50k" if key == "lp50k" else "LP-5k")
 +    ax.grid(alpha=0.25)
-+    if key == "lp50k":
-+        ax.set_ylim(60, 92)
-+    else:
-+        ax.set_ylim(58, 90)
-+axes[0].legend(fontsize=7, loc="lower right", frameon=False)
-+fig.tight_layout()
-+os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
-+fig.savefig(args.out, dpi=160)
-+print(f"wrote {args.out}")
++    ax.margins(y=0.15)
++fig.legend(*axes[0].get_legend_handles_labels(), loc="lower center", ncol=4, frameon=False, fontsize=8)
++fig.tight_layout(rect=(0, 0.09, 1, 1))
++out.parent.mkdir(parents=True, exist_ok=True)
++fig.savefig(out, dpi=160)
++plt.close(fig)
++print(f"wrote {out}")
 diff --git a/scripts/course_baseline_table.py b/scripts/course_baseline_table.py
 new file mode 100644
-index 0000000..813a751
+index 0000000000000000000000000000000000000000..a9957b4f6ad0e09423a908d67757f612a0c8bb06
 --- /dev/null
 +++ b/scripts/course_baseline_table.py
-@@ -0,0 +1,72 @@
-+"""Team the baseline runs against the author's reported values.
-+
-+    python scripts/course_baseline_table.py
-+"""
+@@ -0,0 +1,60 @@
++"""Compare four team runs with the original SimCLR and SupCon results."""
++import argparse
 +import csv
-+import glob
-+import json
-+import os
-+import statistics
++from pathlib import Path
++from statistics import mean, stdev
 +
-+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-+RUNS = os.path.join(ROOT, "results", "runs")
-+BASELINES = [
-+    ("team_simclr_e10_s0", "SimCLR", 970, "simclr_all_e10_s", 3),
-+    ("team_simclr_e200_s0", "SimCLR", 19400, "simclr_all_e200_s", 5),
-+    ("team_supcon_e10_s0", "SupCon", 970, "supcon_lab_f0.1_e10_s", 3),
-+    ("team_supcon_e200_s0", "SupCon", 19400, "supcon_lab_f0.1_e200_s", 5),
-+]
++if __package__:
++    from .course_reference import RUNS, number, read_group
++else:
++    from course_reference import RUNS, number, read_group
 +
 +
-+def lp5k(run_dir, res):
-+    probes = os.path.join(run_dir, "probes.json")
-+    if os.path.exists(probes):
-+        v = json.load(open(probes)).get("linear_0.1")
-+        if v is not None:
-+            return v
-+    return res["metrics"].get("linear_lab_acc")
-+
-+
-+def author_vals(prefix, n):
-+    l50, l5 = [], []
-+    runs = []
-+    for d in sorted(glob.glob(os.path.join(RUNS, prefix + "*"))):
-+        r = json.load(open(os.path.join(d, "result.json")))
-+        v = lp5k(d, r)
-+        if v is None:
-+            continue
-+        l50.append(r["metrics"]["linear_acc"]); l5.append(v)
-+        runs.append(r["args"].get("seed", 0))
-+    return l50, l5, runs
-+
-+
-+rows = []
-+for run, method, steps, prefix, n in BASELINES:
-+    d = os.path.join(RUNS, run)
-+    r = json.load(open(os.path.join(d, "result.json")))
-+    t5 = lp5k(d, r)
-+    a50, a5, a_runs = author_vals(prefix, n)
-+    rows.append({
-+        "method": method, "steps": steps, "team_run": run,
-+        "team_lp50k": round(r["metrics"]["linear_acc"], 2),
-+        "team_lp5k": round(t5, 2) if t5 is not None else "",
-+        "author_mean_lp50k": round(statistics.mean(a50), 2),
-+        "author_sd_lp50k": round(statistics.stdev(a50), 2),
-+        "author_mean_lp5k": round(statistics.mean(a5), 2),
-+        "author_sd_lp5k": round(statistics.stdev(a5), 2),
++def baseline(root, method, steps, author_root=None):
++    (t50, t5, r), = read_group(root, method, steps, team=True)
++    path = root / r["name"] / "result.json"
++    if not isinstance(r.get("gpu"), str) or not r["gpu"].strip():
++        raise ValueError(f"{path}: missing gpu name")
++    a50, a5, _ = zip(*read_group(author_root or root, method, steps))
++    return {
++        "method": method, "steps": steps, "team_run": r["name"],
++        "team_lp50k": round(t50, 2), "team_lp5k": round(t5, 2),
++        "author_mean_lp50k": round(mean(a50), 2),
++        "author_sd_lp50k": round(stdev(a50), 2),
++        "author_mean_lp5k": round(mean(a5), 2),
++        "author_sd_lp5k": round(stdev(a5), 2),
 +        "author_n_seeds": len(a5),
-+        "author_seed0_lp50k": round(a50[a_runs.index(0)], 2) if 0 in a_runs else "",
-+        "author_seed0_lp5k": round(a5[a_runs.index(0)], 2) if 0 in a_runs else "",
-+        "team_train_min": round(r["train_time_s"] / 60, 2),
-+        "team_peak_memory_gb": round(r["train_peak_memory_gb"], 2),
++        "author_seed0_lp50k": round(a50[0], 2),
++        "author_seed0_lp5k": round(a5[0], 2),
++        "team_train_min": round(number(r, "train_time_s", path) / 60, 2),
++        "team_peak_memory_gb": round(number(r, "train_peak_memory_gb", path), 2),
 +        "team_gpu": r["gpu"],
-+    })
-+out = os.path.join(ROOT, "results", "course_baselines.csv")
-+with open(out, "w", newline="") as f:
-+    w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
-+    w.writeheader(); w.writerows(rows)
-+print(f"wrote {out}")
-+for row in rows:
-+    print(f"{row['method']:7s} {row['steps']:6d}  team LP-50k {row['team_lp50k']:6.2f} LP-5k {row['team_lp5k']:6.2f} | "
-+          f"author mean LP-50k {row['author_mean_lp50k']:6.2f}, LP-5k {row['author_mean_lp5k']:6.2f} "
-+          f"(n={row['author_n_seeds']}) | seed0 {row['author_seed0_lp50k']}, {row['author_seed0_lp5k']}")
-diff --git a/scripts/course_report.py b/scripts/course_report.py
-new file mode 100644
-index 0000000..e77042b
---- /dev/null
-+++ b/scripts/course_report.py
-@@ -0,0 +1,117 @@
-+"""Summarise the five-seed dynamic-sampling experiment.
-+
-+    python scripts/course_report.py
-+
-+The report uses the author's hierarchical bootstrap (scripts/stats.py): seeds
-+are resampled jointly for paired configurations and the same resampled test
-+images are used for both configurations.  LP-5k predictions are the
-+``linear_lab`` arrays saved by dlt.train.  The family of three planned
-+comparisons is Holm-adjusted separately from the exploratory controls.
-+"""
-+import json
-+import os
-+import sys
-+
-+import numpy as np
-+
-+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-+from stats import config_runs, hierarchical_bootstrap, holm, load_correct, test_labels  # noqa: E402
-+
-+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-+CONFIGS = ["dyn_fixed25_e100", "dyn_early_e100", "dyn_late_e100", "dyn_shuffled_e100"]
-+LABELS = {"dyn_fixed25_e100": "Fixed25", "dyn_early_e100": "Early",
-+          "dyn_late_e100": "Late", "dyn_shuffled_e100": "Shuffled"}
-+SEEDS = [0, 1, 2, 3, 4]
-+N_BOOT = int(os.environ.get("N_BOOT", "20000"))
-+PRIMARY = [("dyn_early_e100", "dyn_late_e100"), ("dyn_early_e100", "dyn_fixed25_e100"),
-+           ("dyn_late_e100", "dyn_fixed25_e100")]
-+CONTROL = [("dyn_shuffled_e100", "dyn_fixed25_e100")]
-+EXTRA = [("dyn_shuffled_e100", "dyn_late_e100"), ("dyn_early_e100", "dyn_shuffled_e100")]
-+
-+
-+def result(config, seed):
-+    with open(os.path.join(ROOT, "results", "runs", f"{config}_s{seed}", "result.json")) as f:
-+        return json.load(f)
++    }
 +
 +
 +def main():
-+    print("runs per configuration:", {LABELS[c]: sorted(config_runs(c, os.path.join(ROOT, "results", "runs")))
-+                                      for c in CONFIGS})
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--root", type=Path, default=RUNS)
++    parser.add_argument("--author-root", type=Path, help="published runs if separate from --root")
++    parser.add_argument("--out", type=Path, help="default: course_baselines.csv beside the runs directory")
++    args = parser.parse_args()
++    out = args.out or args.root.parent / "course_baselines.csv"
++    try:
++        rows = [baseline(args.root, method, steps, args.author_root)
++                for method in ("SimCLR", "SupCon") for steps in (970, 19400)]
++    except ValueError as exc:
++        parser.exit(1, f"Baseline validation failed. No CSV written. {exc}\n")
++    out.parent.mkdir(parents=True, exist_ok=True)
++    with out.open("w", newline="", encoding="utf-8") as f:
++        writer = csv.DictWriter(f, fieldnames=list(rows[0]))
++        writer.writeheader()
++        writer.writerows(rows)
++    print(f"wrote {out}")
++    for row in rows:
++        print(f"{row['method']:7s} {row['steps']:6d}  team LP-50k {row['team_lp50k']:6.2f} LP-5k {row['team_lp5k']:6.2f} | "
++              f"author mean LP-50k {row['author_mean_lp50k']:6.2f}, LP-5k {row['author_mean_lp5k']:6.2f} "
++              f"(n={row['author_n_seeds']}) | seed0 {row['author_seed0_lp50k']}, {row['author_seed0_lp5k']}")
 +
-+    # --- invariant checks and primary metric
-+    print("\n== per-run LP-5k (linear_lab_acc) ==")
-+    print(f"{'config':10s} " + " ".join(f"{'s'+str(s):>7s}" for s in SEEDS) + "      mean     sd")
-+    for c in CONFIGS:
-+        vals = []
-+        for s in SEEDS:
-+            r = result(c, s)
-+            vals.append(r["metrics"]["linear_lab_acc"])
-+            a = r["args"]
-+            assert r["steps"] == 9700 and r["n_labeled"] == 5000
-+            assert r["labeled_draws_total"] == 1241600, (c, s, r["labeled_draws_total"])
-+            assert a["pair_streams"] == 1
-+            assert a["temperature"] == 0.1 and a["temperature_unlabeled"] == 0.5, (c, s, a)
-+            expect = {"dyn_fixed25_e100": [[0, 128, 9700]],
-+                      "dyn_early_e100": [[0, 192, 4850], [4850, 64, 4850]],
-+                      "dyn_late_e100": [[0, 64, 4850], [4850, 192, 4850]]}.get(c)
-+            if expect is not None:
-+                assert r["labeled_segments"] == expect, (c, s, r["labeled_segments"])
-+        v = np.asarray(vals)
-+        print(f"{LABELS[c]:10s} " + " ".join(f"{x:7.2f}" for x in v) +
-+              f"  {v.mean():7.2f} {v.std(ddof=1):5.2f}")
 +
-+    # --- auxiliary metrics
-+    print("\n== auxiliary metrics (mean over seeds) ==")
-+    print(f"{'config':10s} {'CDNV-lab':>9s} {'CDNV-test':>10s}")
-+    for c in CONFIGS:
-+        rs = [result(c, s) for s in SEEDS]
-+        print(f"{LABELS[c]:10s} {np.mean([r['metrics']['labeled_cdnv'] for r in rs]):9.3f} "
-+              f"{np.mean([r['metrics']['test_cdnv'] for r in rs]):10.3f}")
-+    print("\ntraining time (min) and peak memory (GB) by GPU; GPU types are not comparable:")
-+    for c in CONFIGS:
-+        rs = [result(c, s) for s in SEEDS]
-+        for gpu in ("RTX 4090", "RTX 3090"):
-+            sel = [r for r in rs if gpu in r["gpu"]]
-+            if sel:
-+                print(f"  {LABELS[c]:9s} {gpu}: n={len(sel)} "
-+                      f"time {np.mean([r['train_time_s'] for r in sel]) / 60:.1f} min, "
-+                      f"peak {np.mean([r['train_peak_memory_gb'] for r in sel]):.2f} GB")
++if __name__ == "__main__":
++    main()
+diff --git a/scripts/course_reference.py b/scripts/course_reference.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..a0bff0b1a479ed91fa8ce3802a04fbbef9005d16
+--- /dev/null
++++ b/scripts/course_reference.py
+@@ -0,0 +1,93 @@
++"""Read the pinned CIFAR-10 runs used by both course reference tables (CPU only)."""
++import json
++import math
++from pathlib import Path
++from shlex import quote
++from statistics import mean
 +
-+    # --- paired differences
-+    y = test_labels()
-+    correct = {c: load_correct(c, "linear_lab", y, os.path.join(ROOT, "results", "runs")) for c in CONFIGS}
++RUNS = Path(__file__).resolve().parents[1] / "results" / "runs"
++STEPS = (970, 9700, 19400)
++# Table A.6 LP-5k, in STEPS order (author commit 210af00).
++PAPER = {
++    "SimCLR": ("simclr_all", (62.8, 81.3, 85.8)),
++    "SupCon": ("supcon_lab_f0.1", (77.8, 81.5, 81.5)),
++    "SupCon+U": ("union_f0.1", (73.7, 80.9, 80.7)),
++}
 +
-+    def show(title, pairs, adjust, exploratory=False):
-+        print(f"\n== {title} ==")
-+        rows = []
++
++def read_json(path):
++    try:
++        data = json.loads(path.read_text(encoding="utf-8"))
++    except (OSError, ValueError) as exc:
++        raise ValueError(f"{path}: {exc}") from exc
++    if not isinstance(data, dict):
++        raise ValueError(f"{path}: expected a JSON object")
++    return data
++
++
++def number(data, key, path, *, percent=False):
++    v = data.get(key)
++    if type(v) not in (int, float) or not math.isfinite(v) or not (0 <= v <= 100 if percent else v > 0):
++        unit = "percentage in [0,100]" if percent else "positive number"
++        raise ValueError(f"{path}: expected {key} to be a {unit}, got {v!r}")
++    return v
++
++
++def reference_params(name, method, steps, seed):
++    sim, mixed = method == "SimCLR", method == "SupCon+U"
++    return dict(name=name, seed=seed, split_seed=seed, dataset="cifar10", backbone="resnet18",
++                epochs=steps // 97, batch_size=512, holdout=0, aug="simclr", init_run=None,
++                lr=0.25, wd=0.0001, warmup_frac=0.05, lr_schedule="cosine",
++                labeled_schedule="fixed", pair_streams=0, pool_file=None,
++                method="simclr" if sim else "supcon", pool="labeled" if method == "SupCon" else "all",
++                label_fraction=0.0 if sim else 0.1, labeled_share=0.25 if mixed else None,
++                temperature=0.5 if sim else 0.1, temperature_unlabeled=0.5 if mixed else None)
++
++
++def read_run(directory, method, steps, seed):
++    path = directory / "result.json"
++    r = read_json(path)
++    args, metrics = r.get("args"), r.get("metrics")
++    if not isinstance(args, dict) or not isinstance(metrics, dict):
++        raise ValueError(f"{path}: missing or malformed args/metrics")
++    sim = method == "SimCLR"
++    args = {"init_run": None, "lr_schedule": "cosine", "labeled_schedule": "fixed", "pair_streams": 0, **args}
++    expected = reference_params(directory.name, method, steps, seed)
++    record = dict(name=directory.name, steps=steps, n_pool=5000 if method == "SupCon" else 50000,
++                  n_labeled=0 if sim else 5000)
++    for obj, fields in ((r, record), (args, expected)):
++        for key, value in fields.items():
++            if key not in obj or isinstance(obj[key], bool) or obj[key] != value:
++                raise ValueError(f"{path}: expected {key}={value!r}, got {obj.get(key, 'missing')!r}")
++    lp50 = number(metrics, "linear_acc", path, percent=True)
++    # make_assets.py:metric prefers the original labeled probe to a later re-evaluation.
++    if not sim and "linear_lab_acc" in metrics:
++        lp5 = number(metrics, "linear_lab_acc", path, percent=True)
++    else:
++        probes = directory / "probes.json"
++        try:
++            lp5 = number(read_json(probes), "linear_0.1", probes, percent=True)
++        except ValueError as exc:
++            raise ValueError(f"{exc}. Restore the published probe or run python scripts/reeval.py "
++                             f"--root {quote(str(directory.parent))} --ckpt_dir ckpt --filter {directory.name} --force") from exc
++    return lp50, lp5, r
++
++
++def read_group(root, method, steps, *, team=False):
++    arm, targets = PAPER[method]
++    prefix = f"team_{method.lower()}" if team else arm
++    prefix += f"_e{steps // 97}_s"
++    seeds = range(1 if team else (3 if steps == 970 else 5))
++    names = [prefix + str(i) for i in seeds]
++    found = {p.name for p in root.glob(prefix + "*") if p.is_dir() and p.name[len(prefix):].isdigit()}
++    if found != set(names):
++        raise ValueError(f"{root}: {prefix} seed mismatch. Missing {sorted(set(names) - found)}, "
++                         f"unexpected {sorted(found - set(names))}. Check --root and run completeness.")
++    runs = [read_run(root / name, method, steps, seed) for seed, name in enumerate(names)]
++    if not team:
++        expected = targets[STEPS.index(steps)]
++        actual = mean(r[1] for r in runs)
++        if round(actual, 1) != expected:
++            raise ValueError(f"{prefix}: LP-5k mean {actual:.4f} does not match Table A.6 "
++                             f"({expected:.1f}). Check author results at 210af00.")
++    return runs
+diff --git a/scripts/course_report.py b/scripts/course_report.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..9546cbff14c8243524f612f8197c58ff4ce97e9a
+--- /dev/null
++++ b/scripts/course_report.py
+@@ -0,0 +1,72 @@
++"""Paired hierarchical bootstrap for the four SupCon+U schedules."""
++import os
++from pathlib import Path
++
++import numpy as np
++
++from course_study import (GROUPS, SEEDS, PRIMARY, EXPLORATORY, author_fixed,
++                          load_study, lr_diagnostics, study_parser)
++from stats import hierarchical_bootstrap, holm
++
++
++def main():
++    parser = study_parser(__doc__)
++    parser.add_argument("--n-boot", "--n_boot", type=int, default=os.getenv("N_BOOT", "20000"))
++    parser.add_argument("--export", type=Path, help="New ZIP for independent verification without training")
++    args = parser.parse_args()
++    if args.n_boot < 1:
++        parser.error("--n-boot must be positive")
++    try:
++        reference = author_fixed(args)
++        runs, correct = load_study(args, export=args.export)
++    except (OSError, ValueError) as exc:
++        parser.exit(1, f"Cannot run paired analysis. {exc}\n")
++    if args.export:
++        print(f"Saved {args.export}")
++    print(f"\n{args.epochs} epochs, {args.lr_schedule}, paired seeds {list(SEEDS)}")
++    print("schedule   LP-5k per seed (%)                 mean ± sd     CDNV lab / test")
++    for group, records in runs.items():
++        metrics = [r["metrics"] for r in records]
++        v = np.array([m["linear_lab_acc"] for m in metrics])
++        lab = np.mean([m["labeled_cdnv"] for m in metrics])
++        test = np.mean([m["test_cdnv"] for m in metrics])
++        print(f"{group:10} " + " ".join(f"{x:6.2f}" for x in v) +
++              f"  {v.mean():6.2f} ± {v.std(ddof=1):.2f}    {lab:.3f} / {test:.3f}")
++    if reference is not None:
++        print(f"Author Fixed25 LP-5k (unpaired reference)  {reference[0]:.2f} ± {reference[1]:.2f}%")
++    lr_half, _ = lr_diagnostics(runs["Fixed25"][0])
++    print(f"\nFirst half of training accounts for {lr_half:.2f}% of the scheduled LR sum.")
++    print("LR-weighted labeled share (descriptive, not gradient contributions)")
++    for group, records in runs.items():
++        share = np.mean([lr_diagnostics(r)[1] for r in records])
++        print(f"{group:10} {share:.2f}%")
++
++    print("\nMean training time and peak allocation by GPU model")
++    for group in GROUPS:
++        for gpu in sorted({r["gpu"] for r in runs[group]}):
++            subset = [r for r in runs[group] if r["gpu"] == gpu]
++            mins = np.mean([r["train_time_s"] for r in subset]) / 60
++            mem = np.mean([r["train_peak_memory_gb"] for r in subset])
++            print(f"{group:10} {gpu}  n={len(subset)}  {mins:.1f} min  {mem:.2f} GiB")
++
++    print(f"\nPaired bootstrap (images and seeds), {args.n_boot} draws. TOST margin ±1 pp, unadjusted.")
++    for title, pairs in [("Primary", PRIMARY), ("Exploratory", EXPLORATORY)]:
++        print(f"\n{title} comparisons (percentage points)")
++        pvals = []
 +        for a, b in pairs:
-+            common = sorted(set(correct[a]) & set(correct[b]))
-+            per = [100 * (correct[a][s] - correct[b][s]).mean() for s in common]
-+            res = hierarchical_bootstrap(correct[a], correct[b], n_boot=N_BOOT, seed=0)
-+            rows.append(res)
-+            print(f"{LABELS[a]:9s}-{LABELS[b]:9s} seeds {common}  per-seed " +
-+                  " ".join(f"{x:+.2f}" for x in per) +
-+                  f"  mean {np.mean(per):+.2f}  CI [{res['ci_lo']:+.2f}, {res['ci_hi']:+.2f}]  "
-+                  f"p {res['p']:.4g}  TOST p {res['p_tost']:.3g}")
-+        if adjust and len(rows) > 1:
-+            print("Holm-adjusted p:", " ".join(f"{p:.4g}" for p in holm([r["p"] for r in rows])))
-+        if exploratory:
-+            print("(exploratory; not part of the three planned comparisons)")
-+
-+    show("planned comparisons (Holm-adjusted over three)", PRIMARY, True)
-+    show("control: Shuffled vs Fixed25", CONTROL, False, True)
-+    show("additional exploratory comparisons", EXTRA, False, True)
-+
-+    # --- reference from the paper
-+    ref = []
-+    for s in SEEDS:
-+        f = os.path.join(ROOT, "results", "runs", f"union_f0.1_e100_s{s}", "result.json")
-+        if os.path.exists(f):
-+            ref.append(json.load(open(f))["metrics"]["linear_lab_acc"])
-+    if ref:
-+        print(f"\nAuthor SupCon+U fixed 25%, 9,700 steps, seeds 0-4: mean {np.mean(ref):.2f} "
-+              f"(sd {np.std(ref, ddof=1):.2f})")
++            per = [100 * (correct[a][s] - correct[b][s]).mean(dtype=np.float64) for s in SEEDS]
++            same = [s for s in SEEDS if runs[a][s]["gpu"] == runs[b][s]["gpu"]]
++            res = hierarchical_bootstrap(correct[a], correct[b], n_boot=args.n_boot, seed=0)
++            pvals.append(res["p"])
++            print(f"{a} - {b}  " + " ".join(f"{d:+.2f}" for d in per) +
++                  f"  mean {np.mean(per):+.2f}  95% CI [{res['ci_lo']:+.2f}, {res['ci_hi']:+.2f}]"
++                  f"  p={res['p']:.4g}  TOST p={res['p_tost']:.4g}")
++            if len(same) != len(SEEDS):
++                value = f"{np.mean([per[s] for s in same]):+.2f}" if same else "n/a"
++                print(f"  Same GPU model only (descriptive): seeds {same}, mean {value}")
++        if pairs is PRIMARY:
++            print("Holm-adjusted p in order:", " ".join(f"{p:.4g}" for p in holm(pvals)))
 +
 +
 +if __name__ == "__main__":
 +    main()
 diff --git a/scripts/course_results_figure.py b/scripts/course_results_figure.py
 new file mode 100644
-index 0000000..8d831e7
+index 0000000000000000000000000000000000000000..bc76af951dba92538385b6a590eb34ca3607d1f1
 --- /dev/null
 +++ b/scripts/course_results_figure.py
-@@ -0,0 +1,72 @@
-+"""Generate the main-results figure for the five-seed dynamic-sampling experiment.
-+
-+    python scripts/course_results_figure.py --out results/course_figures/main_results.png
-+"""
-+import argparse
-+import json
+@@ -0,0 +1,69 @@
++"""Plot LP-5k across seeds and paired bootstrap intervals for a validated study."""
 +import os
-+import sys
++from pathlib import Path
 +
 +import matplotlib
 +matplotlib.use("Agg")
 +import matplotlib.pyplot as plt
 +import numpy as np
 +
-+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-+from stats import config_runs, hierarchical_bootstrap, load_correct, test_labels  # noqa: E402
++from course_study import GROUPS, PRIMARY, EXPLORATORY, author_fixed, load_study, study_parser, suffix
++from stats import hierarchical_bootstrap
 +
-+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-+CONFIGS = ["dyn_fixed25_e100", "dyn_early_e100", "dyn_late_e100", "dyn_shuffled_e100"]
-+NAMES = {"dyn_fixed25_e100": "Fixed25", "dyn_early_e100": "Early",
-+         "dyn_late_e100": "Late", "dyn_shuffled_e100": "Shuffled"}
-+COLORS = {"dyn_fixed25_e100": "#1f77b4", "dyn_early_e100": "#d62728",
-+          "dyn_late_e100": "#2ca02c", "dyn_shuffled_e100": "#7f7f7f"}
-+PAIRS = [("dyn_early_e100", "dyn_late_e100"), ("dyn_early_e100", "dyn_fixed25_e100"),
-+         ("dyn_late_e100", "dyn_fixed25_e100"), ("dyn_shuffled_e100", "dyn_fixed25_e100"),
-+         ("dyn_shuffled_e100", "dyn_late_e100"), ("dyn_early_e100", "dyn_shuffled_e100")]
++COLORS = {"Fixed25": "#2166ac", "Early": "#b33c31", "Late": "#12715c", "Shuffled": "#646476"}
 +
-+p = argparse.ArgumentParser()
-+p.add_argument("--out", default="results/course_figures/main_results.png")
-+p.add_argument("--n_boot", type=int, default=20000)
-+args = p.parse_args()
 +
-+vals = {}
-+for c in CONFIGS:
-+    vals[c] = []
-+    for s in sorted(config_runs(c, os.path.join(ROOT, "results", "runs"))):
-+        r = json.load(open(os.path.join(ROOT, "results", "runs", f"{c}_s{s}", "result.json")))
-+        vals[c].append(r["metrics"]["linear_lab_acc"])
++def main():
++    parser = study_parser(__doc__)
++    parser.add_argument("--out", type=Path)
++    parser.add_argument("--n-boot", "--n_boot", type=int, default=os.getenv("N_BOOT", "20000"))
++    args = parser.parse_args()
++    if args.n_boot < 1:
++        parser.error("--n-boot must be positive")
++    out = args.out or args.root.parent / "course_figures" / f"main_results{suffix(args)}.png"
++    try:
++        reference = author_fixed(args)
++        runs, correct = load_study(args)
++    except (OSError, ValueError) as exc:
++        parser.exit(1, f"No plot written. {exc}\n")
 +
-+fig, (a, b) = plt.subplots(1, 2, figsize=(11, 3.8), gridspec_kw={"width_ratios": [1, 1.25]})
-+rng = np.random.default_rng(0)
-+for i, c in enumerate(CONFIGS):
-+    v = np.asarray(vals[c])
-+    a.scatter(np.full(len(v), i) + rng.uniform(-0.15, 0.15, len(v)), v, s=28,
-+              color=COLORS[c], alpha=0.85, zorder=3)
-+    a.errorbar(i, v.mean(), yerr=v.std(ddof=1), fmt="_", markersize=26, lw=2,
-+               color=COLORS[c], capsize=7, zorder=4)
-+    a.annotate(f"{v.mean():.2f}", (i, v.mean() + v.std(ddof=1) + 0.25), ha="center", fontsize=8)
-+a.axhline(80.86, ls="--", lw=1, color="black", alpha=0.6)
-+a.text(3.35, 80.86, "paper\nFixed25", va="center", fontsize=7)
-+a.set_xticks(range(4)); a.set_xticklabels([NAMES[c] for c in CONFIGS])
-+a.set_ylabel("LP-5k test accuracy (%)"); a.set_title("Per-seed LP-5k (5 seeds)")
-+a.set_ylim(79.3, 82.6); a.grid(axis="y", alpha=0.25)
++    fig, (a, b) = plt.subplots(1, 2, figsize=(11, 4.2), layout="constrained")
++    fig.suptitle(f"SupCon+U   ·   {runs['Early'][0]['steps']:,} steps   ·   {args.lr_schedule} after warmup")
++    for i, (name, records) in enumerate(runs.items()):
++        v = np.array([r["metrics"]["linear_lab_acc"] for r in records])
++        # Seed positions are fixed across groups.
++        a.scatter(i + np.linspace(-0.16, 0.16, len(v)), v, color=COLORS[name], s=27, zorder=3)
++        a.errorbar(i, v.mean(), yerr=v.std(ddof=1), fmt="_", markersize=26, lw=2,
++                   color=COLORS[name], capsize=7, zorder=4)
++        a.annotate(f"{v.mean():.2f}", (i, v.max()), xytext=(0, 10), textcoords="offset points",
++                   ha="center", fontsize=9, color=COLORS[name])
++    if reference is not None:
++        a.axhline(reference[0], color="#525962", lw=1, ls="--", zorder=1)
++        a.set_xlabel(f"Dashed line = author Fixed25 mean ({reference[0]:.2f}%)")
++    a.set_xticks(range(len(GROUPS)), list(GROUPS))
++    a.set_ylabel("LP-5k accuracy (%)")
++    a.set_title("Five seeds and mean ± sample SD", fontsize=11)
++    a.margins(y=0.18, x=0.10)
++    a.grid(axis="y", alpha=0.25)
 +
-+y = test_labels()
-+correct = {c: load_correct(c, "linear_lab", y, os.path.join(ROOT, "results", "runs")) for c in CONFIGS}
-+labels, diffs, lo, hi = [], [], [], []
-+for x, (c1, c2) in enumerate(PAIRS):
-+    res = hierarchical_bootstrap(correct[c1], correct[c2], n_boot=args.n_boot, seed=0)
-+    labels.append(f"{NAMES[c1]} − {NAMES[c2]}")
-+    diffs.append(res["diff"]); lo.append(res["ci_lo"]); hi.append(res["ci_hi"])
-+yy = np.arange(len(PAIRS))[::-1]
-+for x, d, l, h in zip(yy, diffs, lo, hi):
-+    b.errorbar(d, x, xerr=[[d - l], [h - d]], fmt="o", color="black", capsize=4, lw=1.5, zorder=3)
-+b.axvline(0, color="gray", lw=1)
-+b.set_yticks(yy); b.set_yticklabels(labels, fontsize=8)
-+b.set_xlabel("paired difference in LP-5k (points)"); b.set_title("Paired differences (95% bootstrap CI)")
-+b.grid(axis="x", alpha=0.25)
-+fig.tight_layout()
-+os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
-+fig.savefig(args.out, dpi=160)
-+print(f"wrote {args.out}")
++    pairs = PRIMARY + EXPLORATORY
++    for i, (left, right) in enumerate(pairs):
++        res = hierarchical_bootstrap(correct[left], correct[right], n_boot=args.n_boot, seed=0)
++        color = "#153f68" if i < len(PRIMARY) else "#766379"
++        b.plot([res["ci_lo"], res["ci_hi"]], [i, i], "|-", color=color, lw=1.5, markersize=8)
++        b.scatter(res["diff"], i, color=color, zorder=3)
++    b.axvline(0, color="#525962", lw=1)
++    b.axhline(len(PRIMARY) - 0.5, color="#c1c7cb", lw=1, ls="--")
++    b.set_yticks(range(len(pairs)), [f"{x} − {y}" for x, y in pairs], fontsize=9)
++    b.set_ylim(len(pairs) - 0.5, -0.5)
++    b.set_xlabel("LP-5k difference (percentage points)")
++    b.set_title("Paired 95% CIs  ·  exploratory below dashed line", fontsize=11)
++    b.grid(axis="x", alpha=0.25)
++    out.parent.mkdir(parents=True, exist_ok=True)
++    fig.savefig(out, dpi=180)
++    plt.close(fig)
++    print(f"wrote {out}")
++
++
++if __name__ == "__main__":
++    main()
 diff --git a/scripts/course_results_table.py b/scripts/course_results_table.py
 new file mode 100644
-index 0000000..4a2f001
+index 0000000000000000000000000000000000000000..88af12928124505c7971fdbbae1945774ed2efeb
 --- /dev/null
 +++ b/scripts/course_results_table.py
 @@ -0,0 +1,53 @@
-+"""Write the per-run record of the five-seed main experiment as CSV.
-+
-+    python scripts/course_results_table.py
-+"""
++"""Write the 20-run CSV after validating all run settings, seeds and schedules."""
 +import csv
-+import json
-+import os
++from pathlib import Path
 +
-+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-+GROUPS = {
-+    "dyn_fixed25_e100": "Fixed25",
-+    "dyn_early_e100": "Early",
-+    "dyn_late_e100": "Late",
-+    "dyn_shuffled_e100": "Shuffled",
-+}
-+FIELDS = ["group", "seed", "method", "steps", "label_fraction", "schedule", "share_hi", "share_lo",
-+          "temperature", "temperature_unlabeled", "pair_streams", "lp5k", "lp50k", "knn",
-+          "cdnv_labeled", "cdnv_test", "train_time_min", "peak_memory_gb", "labeled_draws",
-+          "labeled_draws_first_half", "labeled_segments", "gpu", "run"]
-+rows = []
-+for cfg, group in GROUPS.items():
-+    for seed in range(5):
-+        name = f"{cfg}_s{seed}"
-+        r = json.load(open(os.path.join(ROOT, "results", "runs", name, "result.json")))
-+        a, m = r["args"], r["metrics"]
-+        segs = r["labeled_segments"]
-+        first_half = sum(n * max(0, min(start + count, r["steps"] // 2) - start)
-+                         for start, n, count in segs)
-+        if a["labeled_schedule"] == "shuffled":
-+            hi = sum(count for _, n, count in segs if n == 192)
-+            lo = sum(count for _, n, count in segs if n == 64)
-+            segs_record = f"shuffled(random; high={hi}, low={lo})"
-+        else:
-+            segs_record = str(segs)
-+        rows.append({
-+            "group": group, "seed": seed, "method": a["method"], "steps": r["steps"],
-+            "label_fraction": a["label_fraction"], "schedule": a["labeled_schedule"],
-+            "share_hi": a.get("labeled_share_hi"), "share_lo": a.get("labeled_share_lo"),
-+            "temperature": a["temperature"], "temperature_unlabeled": a["temperature_unlabeled"],
-+            "pair_streams": a["pair_streams"], "lp5k": round(m["linear_lab_acc"], 2),
-+            "lp50k": round(m["linear_acc"], 2), "knn": round(m["knn_acc"], 2),
-+            "cdnv_labeled": round(m["labeled_cdnv"], 4), "cdnv_test": round(m["test_cdnv"], 4),
-+            "train_time_min": round(r["train_time_s"] / 60, 2),
-+            "peak_memory_gb": round(r["train_peak_memory_gb"], 2),
-+            "labeled_draws": r["labeled_draws_total"], "labeled_draws_first_half": first_half,
-+            "labeled_segments": segs_record,
-+            "gpu": r["gpu"], "run": name,
-+        })
-+out = os.path.join(ROOT, "results", "course_main_s5_runs.csv")
-+with open(out, "w", newline="") as f:
-+    w = csv.DictWriter(f, fieldnames=FIELDS)
-+    w.writeheader(); w.writerows(rows)
-+print(f"wrote {out} ({len(rows)} rows)")
++from course_study import load_study, lr_diagnostics, study_parser, suffix
++
++
++def row(group, r):
++    a, m, segs = r["args"], r["metrics"], r["labeled_segments"]
++    lr_half, lr_share = lr_diagnostics(r)
++    first_half = sum(n * max(0, min(start + size, r["steps"] // 2) - start)
++                     for start, n, size in segs)
++    if a["labeled_schedule"] == "shuffled":
++        high = sum(size for _, n, size in segs if n == 192)
++        segs = f"shuffled(random; high={high}, low={r['steps'] - high})"
++    return {
++        "group": group, "seed": a["seed"], "method": a["method"], "steps": r["steps"],
++        "label_fraction": a["label_fraction"], "schedule": a["labeled_schedule"],
++        "share_hi": a["labeled_share_hi"], "share_lo": a["labeled_share_lo"],
++        "temperature": a["temperature"], "temperature_unlabeled": a["temperature_unlabeled"],
++        "pair_streams": a["pair_streams"], "lp5k": round(m["linear_lab_acc"], 2),
++        "lp50k": round(m["linear_acc"], 2), "knn": round(m["knn_acc"], 2),
++        "cdnv_labeled": round(m["labeled_cdnv"], 4), "cdnv_test": round(m["test_cdnv"], 4),
++        "train_time_min": round(r["train_time_s"] / 60, 2),
++        "peak_memory_gb": round(r["train_peak_memory_gb"], 2),
++        "labeled_draws": r["labeled_draws_total"], "labeled_draws_first_half": first_half,
++        "labeled_segments": str(segs), "gpu": r["gpu"], "run": r["name"],
++        "lr_schedule": a.get("lr_schedule", "cosine"),
++        "first_half_lr_pct": round(lr_half, 4),
++        "lr_weighted_labeled_pct": round(lr_share, 4),
++    }
++
++
++def main():
++    parser = study_parser(__doc__)
++    parser.add_argument("--out", type=Path)
++    args = parser.parse_args()
++    out = args.out or args.root.parent / f"course_main_s5{suffix(args)}_runs.csv"
++    try:
++        records, _ = load_study(args)
++    except (OSError, ValueError) as exc:
++        parser.exit(1, f"No CSV written. {exc}\n")
++    rows = [row(group, r) for group, runs in records.items() for r in runs]
++    out.parent.mkdir(parents=True, exist_ok=True)
++    with out.open("w", newline="", encoding="utf-8") as f:
++        writer = csv.DictWriter(f, fieldnames=list(rows[0]))
++        writer.writeheader()
++        writer.writerows(rows)
++    print(f"Wrote {out} ({len(rows)} rows)")
++
++
++if __name__ == "__main__":
++    main()
 diff --git a/scripts/course_schedule_figure.py b/scripts/course_schedule_figure.py
 new file mode 100644
-index 0000000..719380a
+index 0000000000000000000000000000000000000000..c6a9b3edf4eddea90eaf96d6e2f4f6453426eb0d
 --- /dev/null
 +++ b/scripts/course_schedule_figure.py
-@@ -0,0 +1,54 @@
-+"""Draw the four labeled-share schedules and their cumulative labeled draws.
-+
-+    python scripts/course_schedule_figure.py --out figures/schedule.png
-+"""
+@@ -0,0 +1,58 @@
++"""Draw the four schedules. Only the Shuffled trace on the left is averaged."""
 +import argparse
-+import os
-+import sys
++from pathlib import Path
 +
 +import matplotlib
 +matplotlib.use("Agg")
 +import matplotlib.pyplot as plt
 +import numpy as np
 +
-+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-+from dlt.schedule import labeled_counts  # noqa: E402
++from course_study import GROUPS, ROOT
++from dlt.schedule import labeled_counts
 +
-+p = argparse.ArgumentParser()
-+p.add_argument("--out", default="figures/schedule.png")
-+p.add_argument("--steps", type=int, default=9700)
-+p.add_argument("--batch", type=int, default=512)
-+args = p.parse_args()
++COLORS = {"Fixed25": "#2166ac", "Early": "#b33c31", "Late": "#12715c", "Shuffled": "#646476"}
 +
-+steps, B = args.steps, args.batch
-+colors = {"fixed": "#1f77b4", "early": "#d62728", "late": "#2ca02c", "shuffled": "#7f7f7f"}
-+labels = {"fixed": "Fixed25", "early": "Early (37.5→12.5%)", "late": "Late (12.5→37.5%)",
-+          "shuffled": "Shuffled"}
-+seqs = {
-+    "fixed": labeled_counts(steps, B, "fixed", labeled_share=0.25),
-+    "early": labeled_counts(steps, B, "early", labeled_share_hi=0.375, labeled_share_lo=0.125),
-+    "late": labeled_counts(steps, B, "late", labeled_share_hi=0.375, labeled_share_lo=0.125),
-+    "shuffled": labeled_counts(steps, B, "shuffled", labeled_share_hi=0.375,
-+                               labeled_share_lo=0.125, seed=0),
-+}
-+os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
-+fig, (a, b) = plt.subplots(1, 2, figsize=(11, 3.6))
-+x = np.arange(steps)
-+for name, seq in seqs.items():
-+    if name == "shuffled":
-+        a.step(x, seq / B, where="post", color=colors[name], lw=0.5, alpha=0.55, label=labels[name])
-+        b.plot(x, np.cumsum(seq), color=colors[name], lw=0.8, alpha=0.6, label=labels[name])
-+    else:
-+        a.step(x, seq / B, where="post", color=colors[name], lw=2, label=labels[name])
-+        b.plot(x, np.cumsum(seq), color=colors[name], lw=2, label=labels[name])
-+a.set_xlabel("training step"); a.set_ylabel("labeled images in a batch (share of 512)")
-+a.set_ylim(0, 0.45); a.set_xlim(0, steps); a.set_title("Labeled share per batch")
-+a.legend(fontsize=8, loc="upper right", frameon=False)
-+b.set_xlabel("training step"); b.set_ylabel("cumulative labeled draws")
-+b.set_xlim(0, steps); b.set_title("Same total: 1,241,600 labeled draws")
-+b.annotate("all four end here", xy=(steps, seqs["fixed"].sum()), xytext=(steps * 0.55, seqs["fixed"].sum() * 0.55),
-+           arrowprops=dict(arrowstyle="->", color="black"), fontsize=8)
-+b.legend(fontsize=8, loc="upper left", frameon=False)
-+fig.tight_layout()
-+fig.savefig(args.out, dpi=160)
-+print(f"wrote {args.out}")
-diff --git a/scripts/run_course_baselines.sh b/scripts/run_course_baselines.sh
-new file mode 100755
-index 0000000..9f39e20
---- /dev/null
-+++ b/scripts/run_course_baselines.sh
-@@ -0,0 +1,19 @@
-+#!/bin/bash
-+# Remaining baseline runs (README stage 3): SimCLR 19,400 and SupCon 970/19,400, seed 0.
-+# SimCLR 970 seed 0 (team_simclr_e10_s0) is already finished and is skipped by the queue.
-+set -u
-+cd "$(dirname "$0")/.."
-+PY="${PY:-$HOME/ailab202612/envs/scarce/bin/python}"
-+export DLT_DATA="${DLT_DATA:-$HOME/ailab202612/data}"
-+OUT=results/runs; CKPT=ckpt; LOGS="$OUT/_logs"
-+mkdir -p "$LOGS" "$CKPT"
-+pids=()
-+for i in 0 1 2; do
-+  CUDA_VISIBLE_DEVICES="$i" "$PY" scripts/run_queue.py "jobs/shards/course_baselines_g$i.txt" \
-+      --out "$OUT" --ckpt_dir "$CKPT" --parallel 1 > "$LOGS/queue_course_baselines_g$i.log" 2>&1 &
-+  pids+=($!)
-+done
-+rc=0
-+for p in "${pids[@]}"; do wait "$p" || rc=1; done
-+echo "[baselines] queues finished rc=$rc at $(date -u +%F_%T)"
-+exit "$rc"
-diff --git a/scripts/run_course_main.sh b/scripts/run_course_main.sh
-new file mode 100755
-index 0000000..9b237fa
---- /dev/null
-+++ b/scripts/run_course_main.sh
-@@ -0,0 +1,22 @@
-+#!/bin/bash
-+# Run the five-seed main experiment on the four local GPUs, one queue per GPU.
-+# CUDA 0,1 are the two RTX 4090s (6 runs each); CUDA 2,3 are the two RTX 3090s (4 runs each).
-+# Usage: bash scripts/run_course_main.sh
-+set -u
-+cd "$(dirname "$0")/.."
-+PY="${PY:-$HOME/ailab202612/envs/scarce/bin/python}"
-+export DLT_DATA="${DLT_DATA:-$HOME/ailab202612/data}"
-+OUT=results/runs
-+CKPT=ckpt
-+LOGS="$OUT/_logs"
-+mkdir -p "$LOGS" "$CKPT"
-+pids=()
-+for i in 0 1 2 3; do
-+  CUDA_VISIBLE_DEVICES="$i" "$PY" scripts/run_queue.py "jobs/shards/course_main_s5_g$i.txt" \
-+      --out "$OUT" --ckpt_dir "$CKPT" --parallel 1 > "$LOGS/queue_course_main_s5_g$i.log" 2>&1 &
-+  pids+=($!)
-+done
-+rc=0
-+for p in "${pids[@]}"; do wait "$p" || rc=1; done
-+echo "[main] queues finished rc=$rc at $(date -u +%F_%T)"
-+exit "$rc"
-diff --git a/scripts/verify_author_table.py b/scripts/verify_author_table.py
++
++def main():
++    p = argparse.ArgumentParser(description=__doc__)
++    p.add_argument("--out", type=Path)
++    p.add_argument("--steps", type=int, choices=(9700, 19400), default=9700)
++    p.add_argument("--batch", type=int, default=512)
++    args = p.parse_args()
++    steps, batch = args.steps, args.batch
++    if batch <= 0 or batch % 8:
++        p.error("--batch must be a positive multiple of 8 for exact 12.5% and 37.5% shares")
++    suffix = "" if (steps, batch) == (9700, 512) else f"_{steps}_b{batch}"
++    out = args.out or ROOT / "results/course_figures" / f"schedule{suffix}.png"
++    fig, (a, b) = plt.subplots(1, 2, figsize=(11, 4.2), layout="constrained")
++    x = np.arange(steps + 1)
++    total = steps * batch // 4
++    for name, schedule in GROUPS.items():
++        shares = (dict(labeled_share=0.25) if schedule == "fixed" else
++                  dict(labeled_share_hi=0.375, labeled_share_lo=0.125))
++        seq = labeled_counts(steps, batch, schedule, **shares, seed=0)
++        if seq.sum() != total:
++            raise ValueError(f"{name}: incorrect number of labeled draws")
++        block = 100 if schedule == "shuffled" else steps // 2
++        avg = seq.reshape(-1, block).mean(axis=1)
++        label = name if block != 100 else "Shuffled (100-step mean, seed 0)"
++        a.stairs(100 * avg / batch, x[::block], baseline=None, label=label, color=COLORS[name], lw=1.8)
++        b.plot(x, np.r_[0, np.cumsum(seq)] / 1e6, color=COLORS[name],
++               ls="--" if block == 100 else "-", lw=1.8)
++    a.set(ylim=(0, 50), yticks=[0, 12.5, 25, 37.5, 50], ylabel=f"Labeled share of {batch} images (%)")
++    a.set_title("When labeled images enter the batch", fontsize=11)
++    a.legend(loc="lower center", ncol=2, fontsize=8, frameon=False)
++    b.set_ylabel("Cumulative labeled draws (millions)")
++    b.set_title(f"All schedules finish at {total:,} draws", fontsize=11)
++    for ax in (a, b):
++        ax.set(xlim=(0, steps), xlabel="Training step")
++        ax.set_xticks([0, steps // 2, steps], ["0", f"{steps // 2:,}", f"{steps:,}"])
++        ax.grid(alpha=0.2)
++    out.parent.mkdir(parents=True, exist_ok=True)
++    fig.savefig(out, dpi=180)
++    plt.close(fig)
++    print(f"wrote {out}")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/scripts/course_study.py b/scripts/course_study.py
 new file mode 100644
-index 0000000..14facc7
+index 0000000000000000000000000000000000000000..d8dbf08814455e6bb36032e9379768911129e144
 --- /dev/null
-+++ b/scripts/verify_author_table.py
-@@ -0,0 +1,57 @@
-+"""Recompute rows of Table A.6 from the author's public results.
-+
-+    python scripts/verify_author_table.py --root results/runs
-+
-+LP-5k is the linear probe fitted on the seed's 10% labeled subset (the same
-+5,000 images the label-using methods see).  For SimCLR it is not in
-+result.json (no labels were used during pretraining); it comes from
-+probes.json, which the author's scripts/reeval.py writes for every encoder.
-+The paper reports seed 0-2 at 970 steps and seed 0-4 at 9,700/19,400 steps;
-+the script uses every seed it finds and prints the count.
-+"""
++++ b/scripts/course_study.py
+@@ -0,0 +1,186 @@
++"""Shared checks for the paired CIFAR-10 experiment and its portable results."""
 +import argparse
-+import glob
++import io
++import json
++import math
++from pathlib import Path
++import sys
++import zipfile
++
++import numpy as np
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT))
++from dlt.schedule import labeled_counts, lr_at, segments
++
++GROUPS = {"Fixed25": "fixed", "Early": "early", "Late": "late", "Shuffled": "shuffled"}
++SEEDS = range(5)
++PRIMARY = [("Early", "Late"), ("Early", "Fixed25"), ("Late", "Fixed25")]
++EXPLORATORY = [("Shuffled", "Fixed25"), ("Shuffled", "Late"), ("Early", "Shuffled")]
++
++
++def study_parser(description):
++    parser = argparse.ArgumentParser(description=description)
++    parser.add_argument("--root", type=Path, default=ROOT / "results/runs",
++                        help="Directory of runs or ZIP from course_report.py --export")
++    parser.add_argument("--epochs", type=int, choices=(100, 200), default=100)
++    parser.add_argument("--lr-schedule", choices=("cosine", "constant"), default="cosine")
++    return parser
++
++
++def suffix(args):
++    if args.epochs == 100 and args.lr_schedule == "cosine":
++        return ""
++    return f"_e{args.epochs}_{args.lr_schedule}"
++
++
++def config(group, args):
++    lr = "_constant" if args.lr_schedule == "constant" else ""
++    return f"dyn_{group.lower()}_e{args.epochs}{lr}"
++
++
++def expected_params(group, seed, args):
++    name = f"{config(group, args)}_s{seed}"
++    fixed = group == "Fixed25"
++    return dict(name=name, seed=seed, split_seed=seed, method="supcon", pool="all",
++                dataset="cifar10", backbone="resnet18", aug="simclr", holdout=0,
++                batch_size=512, epochs=args.epochs, label_fraction=0.1,
++                temperature=0.1, temperature_unlabeled=0.5, pair_streams=1,
++                lr_schedule=args.lr_schedule, lr=0.25, wd=1e-4, warmup_frac=0.05,
++                init_run=None, pool_file=None, labeled_schedule=GROUPS[group],
++                labeled_share=0.25 if fixed else None, switch_frac=0.5,
++                labeled_share_hi=None if fixed else 0.375,
++                labeled_share_lo=None if fixed else 0.125)
++
++
++def require_fields(obj, expected, name):
++    for key, v in expected.items():
++        if key not in obj or isinstance(obj[key], bool) or obj[key] != v:
++            raise ValueError(f"{name}: expected {key}={v!r}, found {obj.get(key, 'missing')!r}")
++
++
++def validate(r, group, seed, args):
++    """Rebuild all steps including the shuffled order. Old jobs used cosine implicitly."""
++    expected = expected_params(group, seed, args)
++    name = expected["name"]
++    steps = args.epochs * (50000 // 512)
++    params = {"lr_schedule": "cosine", **r["args"]}
++    require_fields(params, expected, name)
++    require_fields(r, dict(name=name, n_pool=50000, n_labeled=5000, steps=steps,
++                           labeled_draws_total=steps * 128), name)
++    if not isinstance(r.get("gpu"), str) or not r["gpu"].strip():
++        raise ValueError(f"{name}: missing GPU model")
++    seq = labeled_counts(steps, 512, GROUPS[group], params["labeled_share"],
++                         params["labeled_share_hi"], params["labeled_share_lo"], seed=seed)
++    if r["labeled_segments"] != segments(seq) or int(seq.sum()) != steps * 128:
++        raise ValueError(f"{name}: incorrect labeled_segments or sampling budget")
++    for key in ("linear_lab_acc", "linear_acc", "knn_acc", "labeled_cdnv", "test_cdnv",
++                "train_time_s", "train_peak_memory_gb"):
++        val = r[key] if key.startswith("train_") else r["metrics"][key]
++        if (type(val) not in (int, float) or not math.isfinite(val) or val < 0
++                or (key.startswith("train_") and val == 0) or (key.endswith("_acc") and val > 100)):
++            raise ValueError(f"{name}: invalid {key}={val}")
++
++
++def author_fixed(args):
++    """Use the published Fixed25 reference only for the matching cosine budget."""
++    if args.lr_schedule != "cosine":
++        return None
++    from scripts.course_reference import RUNS, read_group
++    if not (RUNS / f"union_f0.1_e{args.epochs}_s0").is_dir():
++        return None
++    records = read_group(RUNS, "SupCon+U", args.epochs * 97)
++    values = np.array([lp5 for _, lp5, _ in records])
++    return values.mean(), values.std(ddof=1)
++
++
++def lr_diagnostics(run):
++    """Exposure along the scheduled LR curve, not the size of actual updates."""
++    a, steps = run["args"], run["steps"]
++    warmup = max(1, int(a["warmup_frac"] * steps))
++    schedule = a.get("lr_schedule", "cosine")
++    lr = np.array([lr_at(t, steps, a["lr"], warmup, schedule) for t in range(steps)])
++    counts = np.repeat([n for _, n, _ in run["labeled_segments"]],
++                       [size for _, _, size in run["labeled_segments"]])
++    return (100 * lr[:steps // 2].sum() / lr.sum(),
++            100 * np.average(counts / a["batch_size"], weights=lr))
++
++
++def array_bytes(**arrays):
++    buf = io.BytesIO()
++    np.savez_compressed(buf, **arrays)
++    return buf.getvalue()
++
++
++def check_predictions(folder, run, y, splits, seed):
++    """Cross-check LP-5k against the pinned labels and verify paired training subsets."""
++    path = folder / "preds.npz"
++    with np.load(io.BytesIO(path.read_bytes()), allow_pickle=False) as z:
++        pred, idx = z["linear_lab"], z["labeled_idx"]
++    for name, arr, size, upper in [("linear_lab", pred, 10000, 10), ("labeled_idx", idx, 5000, 50000)]:
++        if arr.shape != (size,) or arr.dtype.kind not in "iu" or arr.min() < 0 or arr.max() >= upper:
++            raise ValueError(f"{path}: invalid {name} shape, type or range")
++    if len(np.unique(idx)) != 5000 or not np.array_equal(splits.setdefault(seed, idx), idx):
++        raise ValueError(f"{path}: inconsistent labeled_idx for seed {seed}")
++    correct = (pred == y).astype(np.float32)
++    if abs(100 * correct.mean(dtype=np.float64) - run["metrics"]["linear_lab_acc"]) > 1e-4:
++        raise ValueError(f"{path}: recomputed LP-5k disagrees with result.json")
++    return correct, pred
++
++
++def load_study(args, *, export=None):
++    """Validate before analysis. Read only the exact 4 x 5 runs, never a seed intersection."""
++    if args.root.is_file():
++        try:
++            with zipfile.ZipFile(args.root) as z:
++                if len(set(z.namelist())) != len(z.namelist()):
++                    raise ValueError("duplicate files in results archive")
++                return _load(zipfile.Path(z), args, export)
++        except zipfile.BadZipFile as exc:
++            raise ValueError(f"Invalid archive {args.root}") from exc
++    return _load(args.root, args, export)
++
++
++def test_labels():
++    # Tracked in the pinned upstream repository. No dataset download is needed.
++    y = np.load(ROOT / "results/test_labels_cifar10.npy", allow_pickle=False)
++    if y.shape != (10000,) or y.dtype.kind not in "iu" or y.min() < 0 or y.max() > 9:
++        raise ValueError("invalid CIFAR-10 test labels")
++    return y
++
++
++def _load(root, args, export):
++    runs, correct, splits, packed = {}, {}, {}, {}
++    y = test_labels()
++    names = {p.name for p in root.iterdir() if p.is_dir()}
++    for group in GROUPS:
++        prefix = config(group, args) + "_s"
++        found = {name for name in names if name.startswith(prefix) and name[len(prefix):].isdigit()}
++        expected = {f"{prefix}{seed}" for seed in SEEDS}
++        if found != expected:
++            raise ValueError(f"{group}: missing {sorted(expected - found)}, unexpected {sorted(found - expected)}")
++        runs[group], correct[group] = [], {}
++        for seed in SEEDS:
++            folder = root / f"{config(group, args)}_s{seed}"
++            try:
++                r = json.loads((folder / "result.json").read_bytes())
++                validate(r, group, seed, args)
++                runs[group].append(r)
++                correct[group][seed], pred = check_predictions(folder, r, y, splits, seed)
++                if export:
++                    # No checkpoints, paths, raw images, or unrelated prediction heads.
++                    compact = {k: r[k] for k in ("name", "n_labeled", "n_pool", "steps", "gpu",
++                               "train_time_s", "train_peak_memory_gb", "labeled_draws_total", "labeled_segments")}
++                    compact["args"] = {k: r["args"][k] for k in expected_params(group, seed, args)
++                                       if k in r["args"]}
++                    compact["metrics"] = {k: r["metrics"][k] for k in
++                                          ("linear_lab_acc", "linear_acc", "knn_acc", "labeled_cdnv", "test_cdnv")}
++                    packed[f"{folder.name}/result.json"] = json.dumps(compact, allow_nan=False)
++                    packed[f"{folder.name}/preds.npz"] = array_bytes(linear_lab=pred, labeled_idx=splits[seed])
++            except (OSError, ValueError, TypeError, KeyError, EOFError, zipfile.BadZipFile) as exc:
++                raise ValueError(f"{folder.name}: {exc}") from exc
++    if export:
++        with zipfile.ZipFile(export, "x", compression=zipfile.ZIP_DEFLATED) as z:
++            for path, data in packed.items():
++                z.writestr(path, data)
++    return runs, correct
+diff --git a/scripts/run_course.py b/scripts/run_course.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..a6f179a41035c1a95ef40d5c1b8d61b48bd41522
+--- /dev/null
++++ b/scripts/run_course.py
+@@ -0,0 +1,196 @@
++"""Run one course suite. Use --dry-run to print the full plan without importing torch."""
++import argparse
++from concurrent.futures import ThreadPoolExecutor
 +import json
 +import os
-+import statistics
++from pathlib import Path
++import shlex
++import subprocess
++import sys
++from threading import Event
 +
-+p = argparse.ArgumentParser()
-+p.add_argument("--root", default="results/runs")
-+args = p.parse_args()
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT))
 +
-+ROWS = [
-+    # (label, run-name prefix, expected LP-5k from Table A.6)
-+    ("SimCLR 970",     "simclr_all_e10_s",        62.8),
-+    ("SupCon 970",     "supcon_lab_f0.1_e10_s",   77.8),
-+    ("SupCon+U 970",   "union_f0.1_e10_s",       73.7),
-+    ("SimCLR 9700",    "simclr_all_e100_s",       81.3),
-+    ("SupCon 9700",    "supcon_lab_f0.1_e100_s",  81.5),
-+    ("SupCon+U 9700",  "union_f0.1_e100_s",       80.9),
-+    ("SimCLR 19400",   "simclr_all_e200_s",       85.8),
-+    ("SupCon 19400",   "supcon_lab_f0.1_e200_s",  81.5),
-+    ("SupCon+U 19400", "union_f0.1_e200_s",       80.7),
-+]
 +
-+def lp5k(run_dir):
-+    res = json.load(open(os.path.join(run_dir, "result.json")))
-+    if res["args"].get("labeled_share") not in (None, 0.25):
-+        return None
-+    probes = os.path.join(run_dir, "probes.json")
-+    if os.path.exists(probes):
-+        return json.load(open(probes)).get("linear_0.1")
-+    return res["metrics"].get("linear_lab_acc")
++def devices(request):
++    """CUDA IDs (including UUIDs) are physical tokens, never indices into a mask."""
++    mask = os.environ.get("CUDA_VISIBLE_DEVICES")
++    visible = [x.strip() for x in mask.split(",")] if mask is not None else None
++    ids = ([x.strip() for x in request.split(",")] if request is not None
++           else (visible or ["0"])[:1])
++    if len(set(ids)) != len(ids) or any(not (x.isdecimal() or x.startswith(("GPU-", "MIG-"))) for x in ids):
++        raise ValueError("Expected distinct GPU IDs. Check --gpus and CUDA_VISIBLE_DEVICES.")
++    if visible is not None and not set(ids) <= set(visible):
++        raise ValueError("--gpus must use IDs from CUDA_VISIBLE_DEVICES")
++    return ids
 +
-+print(f"{'configuration':16s} {'seeds':>5s} {'mean':>7s} {'sd':>5s} {'paper':>6s}  runs")
-+for label, prefix, paper in ROWS:
-+    vals, names = [], []
-+    for d in sorted(glob.glob(os.path.join(args.root, prefix + "*"))):
-+        v = lp5k(d)
-+        if v is not None:
-+            vals.append(v)
-+            names.append(os.path.basename(d))
-+    if not vals:
-+        print(f"{label:16s} {'-':>5s}")
-+        continue
-+    mean = statistics.mean(vals)
-+    sd = statistics.stdev(vals) if len(vals) > 1 else 0.0
-+    print(f"{label:16s} {len(vals):5d} {mean:7.2f} {sd:5.2f} {str(paper):>6s}  {', '.join(names)}")
++
++def plan(args, gpus):
++    main = args.suite == "main"
++    path = ROOT / "jobs" / ("course_main_s5.txt" if main else "course_baselines.txt")
++    jobs = {}
++    for line in path.read_text().splitlines():
++        tokens = shlex.split(line, comments=True)
++        if not tokens:
++            continue
++        i = tokens.index("--name") + 1
++        seed = int(tokens[tokens.index("--seed") + 1])
++        if main:
++            if (tokens.count("--temperature_unlabeled") != 1
++                    or float(tokens[tokens.index("--temperature_unlabeled") + 1]) != 0.5):
++                raise ValueError(f"{tokens[i]}: expected --temperature_unlabeled 0.5")
++            suffix = "_constant" if args.lr_schedule == "constant" else ""
++            tokens[i] = tokens[i].replace("_e100_s", f"_e{args.epochs}{suffix}_s")
++            tokens[tokens.index("--epochs") + 1] = str(args.epochs)
++            if suffix:
++                tokens.extend(["--lr_schedule", "constant"])
++        gpu = gpus[(seed if main else len(jobs)) % len(gpus)]
++        if tokens[i] in jobs:
++            raise ValueError(f"Duplicate run {tokens[i]} in {path}")
++        jobs[tokens[i]] = (gpu, tokens)
++    if len(jobs) != (20 if main else 4):
++        raise ValueError(f"Incomplete suite in {path}")
++    return jobs
++
++
++def accuracy(metrics, key, name):
++    score = metrics.get(key)
++    if type(score) not in (float, int) or not 0 <= score <= 100:
++        raise ValueError(f"{name}: missing or invalid {key}")
++
++
++def prepare(args, jobs):
++    """Check every planned command against the protocol before starting a GPU job."""
++    from dlt.train import parse_args
++    from scripts.course_study import GROUPS, SEEDS, expected_params, require_fields
++    from scripts.course_reference import reference_params
++
++    parsed = {name: parse_args(tokens) for name, (_, tokens) in jobs.items()}
++    if args.suite == "main":
++        protocol = [expected_params(g, s, args) for g in GROUPS for s in SEEDS]
++    else:
++        protocol = [reference_params(f"team_{m.lower()}_e{steps // 97}_s0", m, steps, 0)
++                    for m in ("SimCLR", "SupCon") for steps in (970, 19400)]
++    for expected in protocol:
++        name = expected["name"]
++        if name not in parsed:
++            raise ValueError(f"Missing job {name}")
++        require_fields(vars(parsed[name]), expected, name)
++    return parsed
++
++
++def verify(folder, expected, args, labels, splits):
++    # Old runs predate --lr_schedule.
++    record = json.loads((folder / "result.json").read_text())
++    saved = {"lr_schedule": "cosine", **record["args"]}
++    if not expected.pair_streams:  # pre-schedule baseline runs
++        saved = {"labeled_schedule": "fixed", "switch_frac": 0.5, "pair_streams": 0, **saved}
++    for k, v in vars(expected).items():
++        if k not in {"out", "ckpt_dir", "data_dir", "force", "no_save_ckpt"} and saved.get(k) != v:
++            raise ValueError(f"{folder}: {k}={saved.get(k)!r}, expected {v!r}. Refusing to overwrite.")
++    steps = int(expected.epochs * (50000 // expected.batch_size))
++    if record["name"] != expected.name or record["steps"] != steps:
++        raise ValueError(f"{folder}: wrong name or training budget")
++    accuracy(record["metrics"], "linear_acc", folder)
++    if expected.method == "supcon":
++        accuracy(record["metrics"], "linear_lab_acc", folder)
++    if expected.pair_streams:
++        from scripts.course_study import GROUPS, check_predictions, validate
++        group = next(k for k, v in GROUPS.items() if v == expected.labeled_schedule)
++        validate(record, group, expected.seed, args)
++        check_predictions(folder, record, labels, splits, expected.seed)
++
++
++def main(argv=None):
++    p = argparse.ArgumentParser(description=__doc__)
++    p.add_argument("suite", choices=["main", "baselines"])
++    p.add_argument("--gpus", help="Comma-separated visible IDs, default first visible GPU or 0")
++    p.add_argument("--out", type=Path, default=Path("results/runs"))
++    p.add_argument("--ckpt-dir", "--ckpt_dir", type=Path, default=Path("ckpt"))
++    p.add_argument("--epochs", type=int, choices=[100, 200])
++    p.add_argument("--lr-schedule", choices=["cosine", "constant"])
++    p.add_argument("--dry-run", action="store_true")
++    args = p.parse_args(argv)
++    if args.suite == "baselines" and (args.epochs or args.lr_schedule):
++        p.error("--epochs and --lr-schedule are only for main")
++    args.epochs = args.epochs or 100
++    args.lr_schedule = args.lr_schedule or "cosine"
++    gpus = devices(args.gpus)
++    jobs = plan(args, gpus)
++    labels, splits = None, {}
++    if not args.dry_run:
++        parsed = prepare(args, jobs)
++        if args.suite == "main":
++            from scripts.course_study import test_labels
++            labels = test_labels()
++    queues = {gpu: [] for gpu in gpus}
++    stop = Event()
++
++    def launch(gpu, cmd):
++        command = [os.environ.get("PY") or sys.executable, *map(str, cmd)]
++        print(f"CUDA_VISIBLE_DEVICES={gpu} {shlex.join(command)}", flush=True)
++        if not args.dry_run:
++            subprocess.run(command, check=True, env=dict(os.environ, CUDA_VISIBLE_DEVICES=gpu))
++
++    # Validate every saved run before starting anything. Never overwrite partial outputs.
++    for name, (gpu, tokens) in jobs.items():
++        folder = args.out / name
++        checkpoint = args.ckpt_dir / name / "model.pt"
++        if not args.dry_run and (folder / "result.json").exists():
++            verify(folder, parsed[folder.name], args, labels, splits)
++            if name.startswith("team_simclr_") and not (folder / "probes.json").exists() and not checkpoint.exists():
++                raise ValueError(f"{name}: missing probes and {checkpoint}")
++            print(f"[skip] {name}", flush=True)
++        elif not args.dry_run and (checkpoint.exists() or (folder.exists() and any(folder.iterdir()))):
++            raise ValueError(f"{name}: partial run, inspect {folder} and {checkpoint} before retrying")
++        else:
++            queues[gpu].append((folder, tokens))
++
++    def worker(gpu):
++        for folder, tokens in queues[gpu]:
++            if stop.is_set():
++                return
++            try:
++                launch(gpu, ["-m", "dlt.train", *tokens, "--out", args.out, "--ckpt_dir", args.ckpt_dir])
++                if not args.dry_run:
++                    verify(folder, parsed[folder.name], args, labels, splits)
++            except Exception:
++                stop.set()
++                raise
++
++    if not args.dry_run and sum(bool(q) for q in queues.values()) > 1:
++        # Only one process should prepare the shared dataset on a fresh machine.
++        from dlt.data import _maybe_download
++        _maybe_download("cifar10", os.environ.get("DLT_DATA", "./data"))
++    if args.dry_run or len(gpus) == 1:
++        for gpu in gpus:
++            worker(gpu)
++    else:
++        with ThreadPoolExecutor(max_workers=len(gpus)) as executor:
++            list(executor.map(worker, gpus))
++
++    if args.suite == "baselines":
++        launch(gpus[0], ["scripts/reeval.py", "--ckpt_dir", args.ckpt_dir, "--filter", "team_simclr_",
++                         "--root", args.out])
++        if not args.dry_run:
++            for name in jobs:
++                if name.startswith("team_simclr_"):
++                    probes = json.loads((args.out / name / "probes.json").read_text())
++                    accuracy(probes, "linear_0.1", name)
++
++
++if __name__ == "__main__":
++    # Preserve paths relative to the caller when a wrapper runs from outside the repo.
++    if os.sep in os.environ.get("PY", ""):
++        os.environ["PY"] = os.path.abspath(os.environ["PY"])
++    if os.environ.get("DLT_DATA"):
++        os.environ["DLT_DATA"] = os.path.abspath(os.environ["DLT_DATA"])
++    os.chdir(ROOT)
++    try:
++        main()
++    except subprocess.CalledProcessError as exc:
++        print(exc, file=sys.stderr)
++        sys.exit(exc.returncode)
++    except (OSError, KeyError, ValueError, TypeError, EOFError) as exc:
++        sys.exit(f"Course run failed: {exc}")
+diff --git a/scripts/run_course_baselines.sh b/scripts/run_course_baselines.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..46c88a4ca112cc5c896f592dff3d93a5e55db281
+--- /dev/null
++++ b/scripts/run_course_baselines.sh
+@@ -0,0 +1,3 @@
++#!/usr/bin/env bash
++set -eu
++exec "${PY:-python}" "$(dirname "$0")/run_course.py" baselines "$@"
+diff --git a/scripts/run_course_main.sh b/scripts/run_course_main.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..11b690e27a51ad333c15c7fb55b16f0208219c15
+--- /dev/null
++++ b/scripts/run_course_main.sh
+@@ -0,0 +1,3 @@
++#!/usr/bin/env bash
++set -eu
++exec "${PY:-python}" "$(dirname "$0")/run_course.py" main "$@"
+diff --git a/scripts/verify_author_table.py b/scripts/verify_author_table.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..308140ff3eb900e335c2fc8fb5d497535c9044f7
+--- /dev/null
++++ b/scripts/verify_author_table.py
+@@ -0,0 +1,35 @@
++"""Check all nine Table A.6 LP-5k cells. Run with --root results/runs."""
++import argparse
++from pathlib import Path
++from statistics import mean, stdev
++
++if __package__:
++    from .course_reference import PAPER, RUNS, STEPS, read_group
++else:
++    from course_reference import PAPER, RUNS, STEPS, read_group
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--root", type=Path, default=RUNS)
++    args = parser.parse_args()
++    print(f"{'configuration':16s} {'seeds':>5s} {'mean':>7s} {'sd':>5s} {'paper':>6s}  runs")
++    errors = []
++    for index, steps in enumerate(STEPS):
++        for method, (_, targets) in PAPER.items():
++            try:
++                runs = read_group(args.root, method, steps)
++            except ValueError as exc:
++                errors.append(str(exc))
++                continue
++            vals = [v for _, v, _ in runs]
++            names = ", ".join(r["name"] for _, _, r in runs)
++            print(f"{method + ' ' + str(steps):16s} {len(vals):5d} {mean(vals):7.2f} "
++                  f"{stdev(vals):5.2f} {targets[index]:6.1f}  {names}")
++    if errors:
++        parser.exit(1, "Table A.6 validation failed:\n" + "\n".join(errors) + "\n")
++    print("Table A.6: 9/9 LP-5k cells match at one decimal place.")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tests/test_course_baseline.py b/tests/test_course_baseline.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..450ef19dd0da1a5164de61fc7c0ad425c2d183ca
+--- /dev/null
++++ b/tests/test_course_baseline.py
+@@ -0,0 +1,85 @@
++"""CPU-only validation tests. Run: python -m unittest tests.test_course_baseline"""
++import csv
++import json
++from pathlib import Path
++import subprocess
++import sys
++import tempfile
++import unittest
++
++from scripts.course_reference import PAPER, STEPS, read_group
++
++
++class CourseBaselineTest(unittest.TestCase):
++    def setUp(self):
++        temp = tempfile.TemporaryDirectory()
++        self.addCleanup(temp.cleanup)
++        self.root = Path(temp.name) / "runs"
++        for method, (arm, targets) in PAPER.items():
++            sim, mixed = method == "SimCLR", method == "SupCon+U"
++            for steps, target in zip(STEPS, targets):
++                for seed in range(3 if steps == 970 else 5):
++                    names = [f"{arm}_e{steps // 97}_s{seed}"]
++                    if not mixed and seed == 0 and steps != 9700:
++                        names.append(f"team_{method.lower()}_e{steps // 97}_s0")
++                    args = dict(seed=seed, split_seed=seed, dataset="cifar10", backbone="resnet18",
++                                epochs=steps // 97, batch_size=512, holdout=0, aug="simclr",
++                                lr=0.25, wd=0.0001, warmup_frac=0.05, pool_file=None,
++                                method="simclr" if sim else "supcon", pool="all" if sim or mixed else "labeled",
++                                label_fraction=0 if sim else 0.1, labeled_share=0.25 if mixed else None,
++                                temperature=0.5 if sim else 0.1, temperature_unlabeled=0.5 if mixed else None)
++                    metrics = {"linear_acc": 84}
++                    if not sim:
++                        metrics["linear_lab_acc"] = target
++                    for name in names:
++                        d = self.root / name
++                        d.mkdir(parents=True)
++                        result = dict(name=name, args=dict(args, name=name), steps=steps, metrics=metrics,
++                                      n_pool=50000 if sim or mixed else 5000, n_labeled=0 if sim else 5000,
++                                      train_time_s=90, train_peak_memory_gb=4, gpu="test")
++                        (d / "result.json").write_text(json.dumps(result))
++                        (d / "probes.json").write_text(json.dumps({"linear_0.1": target if sim else 0}))
++
++    def cli(self, script):
++        path = Path(__file__).resolve().parents[1] / "scripts" / script
++        return subprocess.run([sys.executable, "-B", str(path), "--root", str(self.root)],
++                              text=True, capture_output=True)
++
++    def test_reports_and_native_probe_priority(self):
++        check = self.cli("verify_author_table.py")
++        self.assertEqual(check.returncode, 0, check.stderr)
++        self.assertIn("9/9", check.stdout)
++        result = self.cli("course_baseline_table.py")
++        self.assertEqual(result.returncode, 0, result.stderr)
++        with (self.root.parent / "course_baselines.csv").open() as f:
++            rows = list(csv.DictReader(f))
++        self.assertEqual([r["author_n_seeds"] for r in rows], ["3", "5", "3", "5"])
++        self.assertEqual([r["team_lp5k"] for r in rows], ["62.8", "85.8", "77.8", "81.5"])
++
++    def test_team_probe_required_before_csv(self):
++        (self.root / "team_simclr_e200_s0/probes.json").unlink()
++        result = self.cli("course_baseline_table.py")
++        self.assertNotEqual(result.returncode, 0)
++        self.assertIn("reeval.py", result.stderr)
++        self.assertFalse((self.root.parent / "course_baselines.csv").exists())
++
++    def test_seed_set_and_metadata(self):
++        run = self.root / "supcon_lab_f0.1_e10_s2"
++        run.rename(self.root / "supcon_lab_f0.1_e10_s3")
++        with self.assertRaisesRegex(ValueError, "seed mismatch"):
++            read_group(self.root, "SupCon", 970)
++        path = self.root / "union_f0.1_e100_s1/result.json"
++        fixture = path.read_text()
++        for field, key, value in (("args", "seed", 0), ("", "steps", 970),
++                                  ("metrics", "linear_lab_acc", None),
++                                  ("metrics", "linear_acc", float("nan")),
++                                  ("metrics", "linear_lab_acc", 55)):
++            original = json.loads(fixture)
++            (original[field] if field else original)[key] = value
++            path.write_text(json.dumps(original))
++            with self.assertRaisesRegex(ValueError, "Table A.6" if value == 55 else key):
++                read_group(self.root, "SupCon+U", 9700)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/test_course_runner.py b/tests/test_course_runner.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..be147b8d9ba144f675ee4cc74fd917ea77e8f6e1
+--- /dev/null
++++ b/tests/test_course_runner.py
+@@ -0,0 +1,233 @@
++"""CPU-only command and resume checks. Run python tests/test_course_runner.py."""
++from contextlib import redirect_stdout
++import csv
++import io
++import json
++import os
++from pathlib import Path
++import subprocess
++import sys
++import tempfile
++import unittest
++import zipfile
++from unittest.mock import patch
++
++import numpy as np
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT))
++from dlt.schedule import segments
++from dlt.train import counts_for_run, parse_args
++from scripts import run_course as runner
++from scripts.course_study import load_study, lr_diagnostics, study_parser
++
++
++class CourseRunner(unittest.TestCase):
++    def setUp(self):
++        tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        self.base = Path(tmp.name)
++        self.out = self.base / "output"
++        self.ckpt = self.base / "models"
++        self.flags = ["--out", str(self.out), "--ckpt-dir", str(self.ckpt)]
++        self.enterContext(patch.dict(os.environ, PY=sys.executable, CUDA_VISIBLE_DEVICES="4,7",
++                                     DLT_DATA=str(self.base / "data")))
++        self.enterContext(redirect_stdout(io.StringIO()))
++
++    def dry(self, suite, *args):
++        cmd = ["bash", str(ROOT / f"scripts/run_course_{suite}.sh"), "--dry-run", *self.flags, *args]
++        res = subprocess.run(cmd, cwd=self.base, capture_output=True, text=True, check=True)
++        self.assertFalse(self.out.exists() or self.ckpt.exists())
++        return res.stdout.splitlines()
++
++    def test_cli(self):
++        base = self.dry("baselines")
++        self.assertEqual(len(base), 5)
++        self.assertIn("team_simclr_e10_s0", base[0])
++        self.assertIn("--filter team_simclr_", base[-1])
++        self.assertTrue(all(x.startswith("CUDA_VISIBLE_DEVICES=4 ") for x in base))
++        default = self.dry("main")
++        self.assertEqual(len(default), 20)
++        self.assertIn("dyn_fixed25_e100_s0", default[0])
++        extended = self.dry("main", "--gpus", "7,4", "--epochs", "200", "--lr-schedule", "constant")
++        for seed in range(5):
++            runs = [x for x in extended if f"_e200_constant_s{seed} " in x]
++            self.assertEqual(len(runs), 4)
++            self.assertTrue(all(x.startswith(f"CUDA_VISIBLE_DEVICES={7 if seed % 2 == 0 else 4} ")
++                                and "--lr_schedule constant" in x and "--epochs 200" in x for x in runs))
++        with self.assertRaises(subprocess.CalledProcessError):
++            self.dry("main", "--gpus", "0,1")
++
++    def fake_job(self, cmd, *, check, env):
++        self.assertTrue(check)
++        self.assertEqual(env["DLT_DATA"], os.environ["DLT_DATA"])
++        self.assertIn(env["CUDA_VISIBLE_DEVICES"], ("4", "7"))
++        if cmd[1] == "scripts/reeval.py":
++            self.assertEqual(cmd[cmd.index("--ckpt_dir") + 1], str(self.ckpt))
++            for d in self.out.glob("team_simclr_*"):
++                (d / "probes.json").write_text('{"linear_0.1": 80}')
++            return
++        a = parse_args(cmd[3:])
++        d = self.out / a.name
++        d.mkdir(parents=True)
++        model = self.ckpt / a.name / "model.pt"
++        model.parent.mkdir(parents=True)
++        model.touch()
++        steps = int(a.epochs * 97)
++        result = dict(args=vars(a), name=a.name, steps=steps, metrics=dict(linear_acc=85, linear_lab_acc=80))
++        if a.pair_streams:
++            counts = counts_for_run(a, steps, 5000, 50000)
++            result.update(n_labeled=5000, labeled_segments=segments(counts), labeled_draws_total=int(counts.sum()))
++            result.update(n_pool=50000, gpu="Mock GPU " + env["CUDA_VISIBLE_DEVICES"],
++                          train_time_s=60, train_peak_memory_gb=1.5)
++            pred = np.load(ROOT / "results/test_labels_cifar10.npy")
++            # Synthetic test data with nonzero variance across seeds and schedules.
++            wrong = 2000 + 10 * a.seed + ("fixed", "early", "late", "shuffled").index(a.labeled_schedule)
++            pred[:wrong] = (pred[:wrong] + 1) % 10
++            result["metrics"].update(linear_lab_acc=100 - wrong / 100, knn_acc=78,
++                                     test_cdnv=1.5, labeled_cdnv=0.5)
++            np.savez(d / "preds.npz", linear_lab=pred, labeled_idx=np.arange(5000) + a.seed)
++        if a.lr_schedule == "cosine":
++            del result["args"]["lr_schedule"]  # original results used cosine implicitly
++        (d / "result.json").write_text(json.dumps(result))
++
++    def test_baselines_resume_and_missing_probe(self):
++        args = ["baselines", *self.flags]
++        with patch("subprocess.run", side_effect=self.fake_job) as run:
++            runner.main(args)
++            self.assertEqual(run.call_count, 5)
++            runner.main(args)
++            self.assertEqual(run.call_count, 6)
++        (self.out / "team_simclr_e200_s0" / "probes.json").write_text("{}")
++        with patch("subprocess.run") as run, self.assertRaisesRegex(ValueError, "linear_0.1"):
++            runner.main(args)
++        run.assert_called_once()
++
++    def test_reject_wrong_job_file_before_training(self):
++        jobs = (ROOT / "jobs/course_main_s5.txt").read_text()
++        for key, bad in (("--temperature_unlabeled 0.5", ""), ("--pair_streams 1", "--pair_streams 0")):
++            with patch.object(Path, "read_text", return_value=jobs.replace(key, bad)), \
++                    patch("subprocess.run") as run, self.assertRaises(ValueError):
++                runner.main(["main", *self.flags])
++            run.assert_not_called()
++
++    def test_main_preflight(self):
++        args = ["main", *self.flags]
++        with patch("subprocess.run", side_effect=self.fake_job) as run:
++            runner.main(args)
++            runner.main(args)
++            self.assertEqual(run.call_count, 20)
++        last = self.out / "dyn_shuffled_e100_s4" / "result.json"
++        data = json.loads(last.read_text())
++        data["args"]["temperature_unlabeled"] = 0.1
++        last.write_text(json.dumps(data))
++        with patch("subprocess.run") as run, self.assertRaisesRegex(ValueError, "temperature_unlabeled"):
++            runner.main(args)
++        run.assert_not_called()
++
++    def test_invalid_evidence(self):
++        with patch("subprocess.run", side_effect=self.fake_job):
++            runner.main(["main", *self.flags])
++        args = study_parser("").parse_args(["--root", str(self.out)])
++        runs, _ = load_study(args)
++        half, share = lr_diagnostics(runs["Early"][0])
++        self.assertAlmostEqual(half, 80.13467, places=4)
++        self.assertAlmostEqual(share, 32.53367, places=4)
++        self.assertAlmostEqual(lr_diagnostics(runs["Fixed25"][0])[1], 25.0)
++        folder = self.out / "dyn_shuffled_e100_s4"
++        extra = self.out / "dyn_shuffled_e100_s5"
++        folder.rename(extra)
++        with self.assertRaisesRegex(ValueError, "missing.*unexpected"):
++            load_study(args)
++        extra.rename(folder)
++        result = folder / "result.json"
++        original = result.read_bytes()
++        for key in ("order", "accuracy", "temperature"):
++            r = json.loads(original)
++            if key == "order":
++                other = self.out / "dyn_shuffled_e100_s3/result.json"
++                r["labeled_segments"] = json.loads(other.read_bytes())["labeled_segments"]
++            elif key == "accuracy":
++                r["metrics"]["linear_lab_acc"] += 0.01
++            else:
++                r["args"]["temperature_unlabeled"] = 0.1
++            result.write_text(json.dumps(r))
++            with self.subTest(key=key), self.assertRaisesRegex(ValueError, folder.name):
++                load_study(args, export=self.base / "bad.zip")
++            self.assertFalse((self.base / "bad.zip").exists())
++        result.write_bytes(original)
++        preds = folder / "preds.npz"
++        with np.load(preds) as live:
++            pred, idx = live["linear_lab"], live["labeled_idx"]
++        for pr, li in ((pred[:-1], idx), (pred, idx + 1), (pred, np.zeros_like(idx))):
++            np.savez(preds, linear_lab=pr, labeled_idx=li)
++            with self.assertRaisesRegex(ValueError, folder.name):
++                load_study(args)
++        preds.unlink()
++        csv_out = self.base / "unchanged.csv"
++        csv_out.write_text("old")
++        res = subprocess.run([sys.executable, "scripts/course_results_table.py", "--root", str(self.out),
++                              "--out", str(csv_out)], cwd=ROOT, capture_output=True, text=True)
++        self.assertNotEqual(res.returncode, 0)
++        self.assertIn("preds.npz", res.stderr)
++        self.assertEqual(csv_out.read_text(), "old")
++
++    def test_export_replay(self):
++        flags = ["--epochs", "200", "--lr-schedule", "constant"]
++        with patch("subprocess.run", side_effect=self.fake_job):
++            runner.main(["main", *flags, *self.flags])
++        archive = self.base / "study.zip"
++
++        def cli(name, root, *extra):
++            cmd = [sys.executable, "scripts/course_" + name + ".py", *flags, "--root", str(root), *extra]
++            result = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
++            self.assertEqual(result.returncode, 0, result.stderr)
++            return result.stdout
++
++        original = cli("report", self.out, "--n-boot", "10", "--export", str(archive))
++        with zipfile.ZipFile(archive) as z:
++            self.assertEqual(len(z.namelist()), 40)
++            params = json.loads(z.read("dyn_fixed25_e200_constant_s0/result.json"))["args"]
++            self.assertNotIn("data_dir", params)
++        replay = cli("report", archive, "--n-boot", "10")
++        self.assertIn("Holm-adjusted", replay)
++        self.assertTrue(original.endswith(replay))
++        cli("results_table", archive)
++        table = self.base / "course_main_s5_e200_constant_runs.csv"
++        with table.open() as data:
++            rows = list(csv.DictReader(data))
++        self.assertEqual(len(rows), 20)
++        self.assertEqual({r["labeled_draws"] for r in rows}, {"2483200"})
++        self.assertEqual({r["lr_schedule"] for r in rows}, {"constant"})
++        self.assertTrue(all(48 < float(r["first_half_lr_pct"]) < 49 for r in rows))
++        figure = self.base / "study.png"
++        cli("results_figure", archive, "--n-boot", "10", "--out", str(figure))
++        self.assertTrue(figure.read_bytes().startswith(b"\x89PNG"))
++
++    def test_multigpu_queue(self):
++        with patch("dlt.data._maybe_download") as prepare, patch("subprocess.run", side_effect=self.fake_job) as run:
++            runner.main(["main", "--epochs", "200", "--lr-schedule", "constant", "--gpus", "4,7", *self.flags])
++            prepare.assert_called_once()
++        self.assertEqual(run.call_count, 20)
++        for call in run.call_args_list:
++            cmd = call.args[0]
++            seed = int(cmd[cmd.index("--seed") + 1])
++            self.assertEqual(call.kwargs["env"]["CUDA_VISIBLE_DEVICES"], ("4", "7")[seed % 2])
++
++    def test_failed_or_incomplete_job(self):
++        with patch("subprocess.run", side_effect=subprocess.CalledProcessError(9, "training")) as run:
++            with self.assertRaises(subprocess.CalledProcessError):
++                runner.main(["main", *self.flags])
++            run.assert_called_once()
++        with patch("subprocess.run"), self.assertRaises(FileNotFoundError):
++            runner.main(["baselines", *self.flags])
++        orphan = self.ckpt / "team_simclr_e200_s0" / "model.pt"
++        orphan.parent.mkdir(parents=True)
++        orphan.touch()
++        with patch("subprocess.run") as run, self.assertRaisesRegex(ValueError, "partial run"):
++            runner.main(["baselines", *self.flags])
++        run.assert_not_called()
++
++
++if __name__ == "__main__":
++    unittest.main()
 diff --git a/tests/test_schedule.py b/tests/test_schedule.py
 new file mode 100644
-index 0000000..f7acd08
+index 0000000000000000000000000000000000000000..36c89f7309869fa2ad8f44950835c3c5ae2fd071
 --- /dev/null
 +++ b/tests/test_schedule.py
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,112 @@
 +"""Checks for the labeled-share schedules (CPU only).
 +
 +Run:  python -m tests.test_schedule
 +"""
++import contextlib
++import io
++import math
 +import os
 +import sys
 +
@@ -910,6 +1628,7 @@ index 0000000..f7acd08
 +sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 +from dlt.data import IndexSampler                    # noqa: E402
 +from dlt.schedule import labeled_counts, segments    # noqa: E402
++from dlt.train import counts_for_run, lr_at, parse_args  # noqa: E402
 +
 +B = 512
 +STEPS = 9700
@@ -921,7 +1640,7 @@ index 0000000..f7acd08
 +    "shuffled": labeled_counts(STEPS, B, "shuffled", labeled_share_hi=HI, labeled_share_lo=LO, seed=0),
 +}
 +
-+# 1. exact counts and equal total labeled draws (the paper's schedule)
++# 1. exact counts and equal total labeled draws (the course experiment)
 +assert len(set(int(s.sum()) for s in seqs.values())) == 1
 +assert int(seqs["fixed"].sum()) == 1_241_600
 +assert (seqs["fixed"] == 128).all()
@@ -932,6 +1651,11 @@ index 0000000..f7acd08
 +again = labeled_counts(STEPS, B, "shuffled", labeled_share_hi=HI, labeled_share_lo=LO, seed=0)
 +assert (again == seqs["shuffled"]).all()
 +assert not (seqs["shuffled"] == seqs["early"]).all()
++# Regression check against the five published first-half draw counts.
++shares = dict(labeled_share_hi=HI, labeled_share_lo=LO)
++for seed, expected in enumerate([617344, 623360, 625024, 617472, 617088]):
++    shuffled = labeled_counts(STEPS, B, "shuffled", **shares, seed=seed)
++    assert shuffled[:STEPS // 2].sum() == expected
 +
 +# 2. the labeled-pool stream is the same prefix for every schedule when each pool has
 +#    its own generator (--pair_streams): the schedule only changes how many of the
@@ -958,4 +1682,129 @@ index 0000000..f7acd08
 +        ref = stream
 +    assert (stream == ref).all(), name
 +
++# 4. A non-default fraction specifies the high count in both orders.
++early = labeled_counts(8, B, "early", **shares, switch_frac=0.25)
++late = labeled_counts(8, B, "late", **shares, switch_frac=0.25)
++assert segments(early) == [[0, 192, 2], [2, 64, 6]]
++assert np.array_equal(late, early[::-1])
++assert early.sum() == 8 * 96
++for overrides in (dict(total_steps=7), dict(batch_size=0), dict(switch_frac=0),
++                  dict(switch_frac=1), dict(switch_frac=0.01), dict(labeled_share=0.25),
++                  dict(labeled_share_hi=None), dict(labeled_share_hi=LO + 1e-5),
++                  dict(labeled_share_hi=0.1), dict(labeled_share_lo=65 / B)):
++    options = dict(total_steps=8, batch_size=B, schedule="early", **shares)
++    with np.testing.assert_raises(ValueError):
++        labeled_counts(**(options | overrides))
++for bad in (-0.0001, 1.0001, float("nan"), float("inf")):
++    with np.testing.assert_raises(ValueError):
++        labeled_counts(8, B, "fixed", labeled_share=bad)
++
++# 5. Exercise the training path without loading CIFAR or initializing CUDA.
++cli = ["--name", "test", "--method", "supcon", "--pool", "all", "--label_fraction", "0.1"]
++assert counts_for_run(parse_args(cli), 8, 5000, 50000) is None
++for value in (0, 1):
++    args = parse_args(cli + ["--labeled_share", str(value)])
++    assert (counts_for_run(args, 8, 5000, 50000) == value * B).all()
++    with np.testing.assert_raises(ValueError):
++        counts_for_run(args, 8, 0, 50000)
++for bad in (["--pair_streams", "2"], ["--lr_schedule", "invalid"], ["--labeled_share_hi", ".5"],
++            ["--labeled_schedule", "fixed"], ["--labeled_schedule", "late"]):
++    with contextlib.redirect_stderr(io.StringIO()), np.testing.assert_raises(SystemExit):
++        parse_args(cli + bad)
++
++# 6. Both learning-rate schedules use exactly the original linear warmup.
++args = parse_args(cli + ["--lr_schedule", "constant", "--pair_streams", "1"])
++assert parse_args(cli).lr_schedule == "cosine"
++warmup = int(STEPS * args.warmup_frac)
++for step in range(STEPS):
++    original = (args.lr * (step + 1) / warmup if step < warmup else
++                0.5 * args.lr * (1 + math.cos(math.pi * (step - warmup) / (STEPS - warmup))))
++    assert lr_at(step, STEPS, args.lr, warmup) == original
++    assert lr_at(step, STEPS, args.lr, warmup, args.lr_schedule) == (
++        original if step < warmup else args.lr)
++
 +print("schedule checks passed")
+diff --git a/tests/test_gpu_aug.py b/tests/test_gpu_aug.py
+index e8b72a8093b276d68c85ec8ee87da220af9cdc6b..17c4f54bd1783cc2e0aaed0bedce9beb675da005 100644
+--- a/tests/test_gpu_aug.py
++++ b/tests/test_gpu_aug.py
+@@ -1,5 +1,5 @@
+ """Checks the batched GPU augmentations against torchvision, and the loss against
+-the reference SupCon / NT-Xent implementations shipped with the original code.
++an explicit cross-entropy reference and optional local SupCon / NT-Xent implementations.
+
+ Run:  python -m tests.test_gpu_aug
+ """
+@@ -22,7 +22,7 @@ B = x.shape[0]
+
+
+ def close(a, b, tol, name):
+-    err = (a - b).abs().max().item()
++    err = (a - b).detach().abs().max().item()
+     assert err < tol, f"{name}: max abs err {err:.2e} >= {tol}"
+     print(f"  ok  {name:28s} max|err| = {err:.2e}")
+
+@@ -86,8 +86,17 @@ def load(path, name):
+     return mod
+
+
+-ref_sup = load(os.path.join(root, "src", "Final Work", "supcon", "loss_supcon.py"), "ref_sup").SupConLoss(temperature=0.1)
+-ref_nt = load(os.path.join(root, "src", "Final Work", "loss.py"), "ref_nt").NTXentLoss(temperature=0.5)
++def reference(z, positives, temperature):
++    """Two views. Exclude the anchor column and average over all positive targets."""
++    keep = ~torch.eye(len(z), dtype=torch.bool, device=z.device)
++    target = positives.repeat(2, 2)[keep].reshape(len(z), -1).float()
++    target /= target.sum(1, keepdim=True)
++    scores = (z @ z.T)[keep].reshape(len(z), -1)
++    if torch.is_tensor(temperature):
++        temperature = temperature.repeat(2)[:, None]
++    return F.cross_entropy(scores / temperature, target)
++
++
+ N, C = 96, 10
+ z1 = F.normalize(torch.randn(N, 128, device=dev), dim=1)
+ z2 = F.normalize(torch.randn(N, 128, device=dev), dim=1)
+@@ -96,13 +105,34 @@ idx = torch.arange(N, device=dev)
+ z = torch.cat([z1, z2])
+ all_lab = torch.ones(N, dtype=torch.bool, device=dev)
+ no_lab = torch.zeros(N, dtype=torch.bool, device=dev)
+-close(grouped_contrastive_loss(z, make_groups(idx, labels, all_lab, C), 0.1),
+-      ref_sup(torch.stack([z1, z2], 1), labels), 1e-4, "SupCon (all labeled)")
+-close(grouped_contrastive_loss(z, make_groups(idx, labels, no_lab, C), 0.5),
+-      ref_nt(z1, z2), 1e-4, "NT-Xent (no labels)")
+-half = torch.arange(N, device=dev) < N // 2
+-mask = (labels.view(-1, 1) == labels.view(1, -1)) & half.view(-1, 1) & half.view(1, -1)
+-mask = mask | torch.eye(N, dtype=torch.bool, device=dev)
+-close(grouped_contrastive_loss(z, make_groups(idx, labels, half, C), 0.1),
+-      ref_sup(torch.stack([z1, z2], 1), mask=mask.float()), 1e-4, "semi-supervised (half labeled)")
++half = idx < N // 2
++same_class = labels[:, None] == labels[None, :]
++same_image = idx[:, None] == idx[None, :]
++mask = same_image | (same_class & half[:, None] & half[None, :])
++dual_temp = torch.where(half, 0.1, 0.5)
++for lab, target, temp, title in (
++        (all_lab, same_class, 0.1, "SupCon"),
++        (no_lab, same_image, 0.5, "NT-Xent"),
++        (half, mask, 0.1, "semi-supervised"),
++        (half, mask, dual_temp, "SupCon+U dual temperature")):
++    z = z.detach().requires_grad_()
++    actual = grouped_contrastive_loss(z, make_groups(idx, labels, lab, C), temp)
++    expected = reference(z, target, temp)
++    close(actual, expected, 1e-4, title)
++    close(torch.autograd.grad(actual, z)[0], torch.autograd.grad(expected, z)[0], 1e-5, title + " gradient")
++
++# The public 210af00 checkout omits src/Final Work. Also compare the legacy
++# implementations when available, retaining the original test in full checkouts.
++sup_path = os.path.join(root, "src", "Final Work", "supcon", "loss_supcon.py")
++nt_path = os.path.join(root, "src", "Final Work", "loss.py")
++if os.path.isfile(sup_path):
++    ref_sup = load(sup_path, "ref_sup").SupConLoss(temperature=0.1)
++    close(grouped_contrastive_loss(z, make_groups(idx, labels, all_lab, C), 0.1),
++          ref_sup(torch.stack([z1, z2], 1), labels), 1e-4, "legacy SupCon")
++    close(grouped_contrastive_loss(z, make_groups(idx, labels, half, C), 0.1),
++          ref_sup(torch.stack([z1, z2], 1), mask=mask.float()), 1e-4, "legacy semi-supervised")
++if os.path.isfile(nt_path):
++    ref_nt = load(nt_path, "ref_nt").NTXentLoss(temperature=0.5)
++    close(grouped_contrastive_loss(z, make_groups(idx, labels, no_lab, C), 0.5),
++          ref_nt(z1, z2), 1e-4, "legacy NT-Xent")
+ print("all checks passed")
