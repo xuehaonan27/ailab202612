@@ -8,7 +8,7 @@
   `make_positive_pair_figure.py`，在装有 matplotlib 的环境中运行即可重新生成。
 - `talk_script.md`：5 分钟讲稿，含逐页时间控制、换页提示和可能被问到的问题。
 
-数字来自 2026-12-15 的 5-seed 主实验；方法、逐次记录和基线复现在
+数字来自 2026-12-15 的余弦主实验与 2026-12-21 的恒定学习率对照（各 5 个种子）；方法、逐次记录和基线复现在
 [`../RESULTS.md`](../RESULTS.md) 与 `../results/` 中。幻灯片中的
 `figures/schedule.png` 是四组采样时间表。
 

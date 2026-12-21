@@ -1,0 +1,44 @@
+
+100 epochs, cosine, paired seeds [0, 1, 2, 3, 4]
+schedule   LP-5k per seed (%)                 mean ± sd     CDNV lab / test
+Fixed25     80.22  81.26  81.26  80.93  81.11   80.96 ± 0.43    0.553 / 1.591
+Early       82.07  82.43  81.85  81.17  81.36   81.78 ± 0.51    0.492 / 1.392
+Late        80.39  80.78  80.97  80.42  80.34   80.58 ± 0.28    0.518 / 1.667
+Shuffled    81.89  81.39  81.34  82.08  81.39   81.62 ± 0.34    0.566 / 1.592
+Author Fixed25 LP-5k (unpaired reference)  80.86 ± 0.54%
+
+First half of training accounts for 80.13% of the scheduled LR sum.
+LR-weighted labeled share (descriptive, not gradient contributions)
+Fixed25    25.00%
+Early      32.53%
+Late       17.47%
+Shuffled   25.00%
+
+Mean training time and peak allocation by GPU model
+Fixed25    NVIDIA GeForce RTX 3090  n=1  17.9 min  3.43 GiB
+Fixed25    NVIDIA GeForce RTX 4090  n=4  8.3 min  5.49 GiB
+Early      NVIDIA GeForce RTX 3090  n=1  18.0 min  3.43 GiB
+Early      NVIDIA GeForce RTX 4090  n=4  8.6 min  5.49 GiB
+Late       NVIDIA GeForce RTX 3090  n=3  15.3 min  3.43 GiB
+Late       NVIDIA GeForce RTX 4090  n=2  8.2 min  5.49 GiB
+Shuffled   NVIDIA GeForce RTX 3090  n=3  14.4 min  3.43 GiB
+Shuffled   NVIDIA GeForce RTX 4090  n=2  8.4 min  5.49 GiB
+
+Paired bootstrap (images and seeds), 20000 draws. TOST margin ±1 pp, unadjusted.
+
+Primary comparisons (percentage points)
+Early - Late  +1.68 +1.65 +0.88 +0.75 +1.02  mean +1.20  95% CI [+0.65, +1.74]  p=5e-05  TOST p=0.7639
+  Same GPU model only (descriptive): seeds [2, 3, 4], mean +0.88
+Early - Fixed25  +1.85 +1.17 +0.59 +0.24 +0.25  mean +0.82  95% CI [+0.16, +1.51]  p=0.0145  TOST p=0.2927
+  Same GPU model only (descriptive): seeds [0, 1, 2], mean +1.20
+Late - Fixed25  +0.17 -0.48 -0.29 -0.51 -0.77  mean -0.38  95% CI [-0.87, +0.13]  p=0.132  TOST p=0.0079
+  Same GPU model only (descriptive): seeds [2], mean -0.29
+Holm-adjusted p in order: 0.00015 0.029 0.132
+
+Exploratory comparisons (percentage points)
+Shuffled - Fixed25  +1.67 +0.13 +0.08 +1.15 +0.28  mean +0.66  95% CI [-0.01, +1.37]  p=0.0526  TOST p=0.162
+  Same GPU model only (descriptive): seeds [4], mean +0.28
+Shuffled - Late  +1.50 +0.61 +0.37 +1.66 +1.05  mean +1.04  95% CI [+0.42, +1.64]  p=0.0021  TOST p=0.5487
+  Same GPU model only (descriptive): seeds [0, 1, 3], mean +1.26
+Early - Shuffled  +0.18 +1.04 +0.51 -0.91 -0.03  mean +0.16  95% CI [-0.55, +0.84]  p=0.644  TOST p=0.00815
+  Same GPU model only (descriptive): seeds [3], mean -0.91

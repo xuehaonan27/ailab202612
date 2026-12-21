@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 370" width="1040" height="370" font-family="PingFang SC, sans-serif" font-size="18" fill="#15324a">
+<text x="12" y="31" font-size="22" font-weight="bold">标注训练图 · CDNV</text>
+<text x="12" y="87">Fixed25</text>
+<rect x="108" y="61" width="188.35145079253414" height="16" fill="#126e84"/><text x="304.35145079253414" y="76">0.553</text>
+<rect x="108" y="85" width="251.95037658632452" height="16" fill="#bc5024"/><text x="367.9503765863245" y="100">0.740</text>
+<text x="12" y="158">Early</text>
+<rect x="108" y="132" width="167.44016213590606" height="16" fill="#126e84"/><text x="283.44016213590606" y="147">0.492</text>
+<rect x="108" y="156" width="230.70532469055155" height="16" fill="#bc5024"/><text x="346.70532469055155" y="171">0.677</text>
+<text x="12" y="229">Late</text>
+<rect x="108" y="203" width="176.51988453958205" height="16" fill="#126e84"/><text x="292.51988453958205" y="218">0.518</text>
+<rect x="108" y="227" width="235.90930662334105" height="16" fill="#bc5024"/><text x="351.9093066233411" y="242">0.693</text>
+<text x="12" y="300">Shuffled</text>
+<rect x="108" y="274" width="192.65631542803544" height="16" fill="#126e84"/><text x="308.65631542803544" y="289">0.566</text>
+<rect x="108" y="298" width="264.3336739080671" height="16" fill="#bc5024"/><text x="380.3336739080671" y="313">0.776</text>
+<text x="532" y="31" font-size="22" font-weight="bold">测试图 · CDNV</text>
+<text x="532" y="87">Fixed25</text>
+<rect x="628" y="61" width="223.01943507966385" height="16" fill="#126e84"/><text x="859.0194350796638" y="76">1.591</text>
+<rect x="628" y="85" width="274.929735419094" height="16" fill="#bc5024"/><text x="910.929735419094" y="100">1.961</text>
+<text x="532" y="158">Early</text>
+<rect x="628" y="132" width="195.10310451095162" height="16" fill="#126e84"/><text x="831.1031045109517" y="147">1.392</text>
+<rect x="628" y="156" width="239.9845567298876" height="16" fill="#bc5024"/><text x="875.9845567298876" y="171">1.712</text>
+<text x="532" y="229">Late</text>
+<rect x="628" y="203" width="233.64261239460316" height="16" fill="#126e84"/><text x="869.6426123946031" y="218">1.667</text>
+<rect x="628" y="227" width="264.95421024449547" height="16" fill="#bc5024"/><text x="900.9542102444955" y="242">1.890</text>
+<text x="532" y="300">Shuffled</text>
+<rect x="628" y="274" width="223.1315826364328" height="16" fill="#126e84"/><text x="859.1315826364328" y="289">1.592</text>
+<rect x="628" y="298" width="260.3982157507567" height="16" fill="#bc5024"/><text x="896.3982157507567" y="313">1.858</text>
+<rect x="12" y="339" width="24" height="15" fill="#126e84"/><text x="45" y="354">余弦衰减</text>
+<rect x="197" y="339" width="24" height="15" fill="#bc5024"/><text x="230" y="354">预热后恒定</text>
+<text x="508" y="354">五个种子的均值 · 两图均从零起，横轴量程不同</text></svg>

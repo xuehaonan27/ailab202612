@@ -1,0 +1,46 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>有限标注下，什么时候多用标签最有效？</title>
+<style>
+@page{size:A4;margin:0}*{box-sizing:border-box}body{margin:0;color:#15324a;font:10.8pt/1.55 'Helvetica Neue','PingFang SC',sans-serif;print-color-adjust:exact;-webkit-print-color-adjust:exact}section{position:relative;width:210mm;height:296mm;padding:15mm 17mm;break-after:page}section:last-child{break-after:auto}header,footer{font-size:9pt;color:#126e84;letter-spacing:.6pt;border-bottom:1px solid #afc7ce;padding-bottom:2mm}footer{position:absolute;bottom:10mm;left:17mm;right:17mm;border-bottom:none;border-top:1px solid #afc7ce;padding-top:2mm}h1{font-size:21pt;line-height:1.3;margin:6mm 0 3mm}h2{font-size:14pt;color:#126e84;margin:5mm 0 1mm}p{margin:1.8mm 0}aside{background:#eaf4f5;border-left:3px solid #126e84;padding:3mm 4mm;margin:4mm 0}table{width:100%;border-collapse:collapse;font-size:10.5pt;text-align:right;margin:3mm 0}td,th{padding:1.1mm 2mm;border-bottom:1px solid #c7d8de}th{color:white;background:#15324a}td:first-child,th:first-child{text-align:left}small{display:block;font-size:9.2pt;color:#476074;line-height:1.5}img{width:96%;display:block;margin:1mm auto}section:last-child h2{margin-top:3mm}section:first-of-type p{margin:1.3mm 0}a{color:#126e84}b{color:#104e62}
+</style>
+<section><header>半监督对比学习　 /　 课程实验报告　　　　　　　　　　　CIFAR-10　 ·　 ResNet-18</header>
+<h1>有限标注下，什么时候多用标签最有效？</h1>
+<p>同样的 5,000 张标注图片，训练前期每批多抽一些、后期少抽一些，和反过来做相比，哪种方式能让模型更好地识别没见过的图片？</p>
+<aside><b>在两套学习率计划下，先多用标签都优于后多用。</b>五个配对种子中，Early 在余弦衰减下平均领先 Late 1.20 个百分点，预热后恒定时领先 1.28 点。但两套计划下都没有明确证据表明 Early 优于随机穿插。</aside>
+<h2>从复现出发：训练时长会改变方法排名</h2>
+<p>SimCLR 把同一图片的两种增强视图视为正样本，不使用类别标签。SupCon 还会拉近同类图片的特征，这里的基线只在标注子集上训练。我们复算了原论文表 A.6 的九项均值，并用种子 0 从头训练四次，验证短、长预算下的排名。</p>
+<table><tr><th>训练步数</th><th>作者 SimCLR</th><th>作者 SupCon</th><th>本组 SimCLR</th><th>本组 SupCon</th></tr><tr><td>970</td><td>62.82</td><td>77.78</td><td>63.14</td><td>77.95</td></tr><tr><td>19,400</td><td>85.82</td><td>81.51</td><td>85.43</td><td>81.78</td></tr></table>
+<small>LP-5k 测试准确率（%）。作者分别取 3、5 个种子均值。本表沿用历史复评口径；作者长预算 SupCon 直接取训练时探针为 81.50%。本组单种子只验证趋势。</small>
+<p>短训练时 SupCon 领先 14.81 个百分点，长训练时 SimCLR 反超 3.65 个百分点。两种方法能看到的图片不同，不能用这一结果推断标签应该在什么时候出现。原论文第 6 节又在 SimCLR 之后追加了 485 步 SupCon，同时改变了训练步数和图片池。</p>
+<h2>把问题缩小到同一个训练目标</h2>
+<p>本组使用 SupCon+U：有标签图片按类配对，无标签图片只按自身配对。每个种子从 50,000 张训练图片中每类选 500 张标注图，剩下 45,000 张不使用类别信息。每批 512 张，各生成两种视图。四种策略每次都训练 9,700 步。</p>
+<table><tr><th>策略</th><th>前 4,850 步每批标注图</th><th>后 4,850 步每批标注图</th></tr><tr><td>Fixed25</td><td>128 张</td><td>128 张</td></tr><tr><td>Early</td><td>192 张</td><td>64 张</td></tr><tr><td>Late</td><td>64 张</td><td>192 张</td></tr><tr><td>Shuffled</td><td colspan="2">192 张和 64 张的批次各 4,850 个，全程随机穿插</td></tr></table>
+<p>每组累计抽取 1,241,600 次标注图。相同的抽样总数不保证同类正样本对数相同，因此主比较选 Early 和 Late：两组的高低比例批次数完全相同，反转的是比例序列。Shuffled 用于检验是否有必要连续分段。</p>
+
+<small><a href="https://proceedings.mlr.press/v119/chen20j.html">Chen 等，SimCLR，ICML 2020</a>　·　<a href="https://arxiv.org/abs/2004.11362">Khosla 等，Supervised Contrastive Learning，2020</a><br><a href="https://arxiv.org/abs/2612.02929v1">Alyosify 等，Where Do Scarce Labels Belong?，2026，§6、附录 C、表 A.6</a>　·　<a href="https://github.com/MahmoudAlyosify1/scarce-labels-contrastive/tree/210af0047a5ec91d4ef4dc1425e2a5b6e8e045b0">作者代码 210af00</a></small>
+<footer>01　 /　 研究问题与基线复现</footer></section>
+<section><header>实验设计　 /　 每种学习率计划 20 次训练　　　　　　　　　　种子 0、1、2、3、4</header>
+<h1>相同的抽样次数，不同的更新步幅</h1>
+<p>每个种子下，四组共享标注划分和初始化，为两个图片池和数据增强分别建立随机数生成器。两池各自按同一顺序供图，但每一步切分的位置不同，不保证同一图片遇到相同的增强。切换比例时不重置优化器。</p>
+<p>使用 SGD，动量 0.9，权重衰减 0.0001，有标签和无标签锚点的温度分别为 0.1、0.5。前 485 步将学习率线性升至 0.25，此后主实验按余弦衰减，对照实验保持 0.25。</p>
+<table><tr><th>学习率计划</th><th>前半程学习率之和占比</th><th>Early 加权标注比例</th><th>Late 加权标注比例</th></tr><tr><td>余弦衰减</td><td>80.13%</td><td>32.53%</td><td>17.47%</td></tr><tr><td>预热后恒定</td><td>48.72%</td><td>24.68%</td><td>25.32%</td></tr></table>
+<small>加权比例 = Σ（当步学习率 × 当步标注张数）/（512 × Σ 当步学习率）。这是训练安排的描述量，不是标签的实际梯度贡献。两套计划的总学习率和末期步幅也不同。</small>
+<h2>冻结编码器后，哪些特征更容易用于分类？</h2>
+<p>用全部训练图片的特征做标准化，只用 5,000 张标注图的标签训练线性分类器。用其中 20% 选择正则强度，再用全部 5,000 个标签重拟合。LP-5k 是它在 10,000 张测试图上的准确率。训练中记录测试集诊断曲线，主结果取最终模型，不按曲线选检查点。</p>
+<table style="font-size:10pt"><tr><th>计划 · 策略</th><th>种子 0</th><th>1</th><th>2</th><th>3</th><th>4</th><th>均值 ± 标准差</th></tr><tr><td>余弦 · Fixed25</td><td>80.22</td><td>81.26</td><td>81.26</td><td>80.93</td><td>81.11</td><td>80.96 ± 0.43</td></tr><tr><td>余弦 · Early</td><td>82.07</td><td>82.43</td><td>81.85</td><td>81.17</td><td>81.36</td><td>81.78 ± 0.51</td></tr><tr><td>余弦 · Late</td><td>80.39</td><td>80.78</td><td>80.97</td><td>80.42</td><td>80.34</td><td>80.58 ± 0.28</td></tr><tr><td>余弦 · Shuffled</td><td>81.89</td><td>81.39</td><td>81.34</td><td>82.08</td><td>81.39</td><td>81.62 ± 0.34</td></tr><tr><td>恒定 · Fixed25</td><td>78.71</td><td>79.27</td><td>79.29</td><td>79.16</td><td>79.31</td><td>79.15 ± 0.25</td></tr><tr><td>恒定 · Early</td><td>80.10</td><td>80.02</td><td>80.43</td><td>79.96</td><td>80.07</td><td>80.12 ± 0.18</td></tr><tr><td>恒定 · Late</td><td>78.68</td><td>78.90</td><td>78.71</td><td>78.81</td><td>79.08</td><td>78.84 ± 0.16</td></tr><tr><td>恒定 · Shuffled</td><td>79.44</td><td>80.02</td><td>79.66</td><td>79.69</td><td>79.68</td><td>79.70 ± 0.21</td></tr></table>
+<small>数值为 LP-5k（%），各行列出五次独立训练；最后一列为均值 ± 样本标准差。未将两套计划视为十个独立种子。</small>
+<h2>主实验：五个种子的方向一致</h2>
+<p>余弦计划下，Early 比 Late 分别高 1.68、1.65、0.88、0.75、1.02 个百分点。Early 比 Fixed25 平均高 0.82 点，95% 区间为 [0.16, 1.51]。同样值得注意的是，Early 比 Shuffled 只高 0.16 点，区间为 [−0.55, 0.84]。没有足够证据要求把高比例批次全部集中在前半程。</p>
+<small>复核：运行 python3 code/compare_lr.py（NumPy）。两份 ZIP 保留配置、分段、标注索引和逐图预测。最初遗漏无标签温度的试跑已整批排除。训练环境为 Python 3.12、PyTorch 2.11.0+cu126。</small>
+<footer>02　 /　 采样比例与学习率的配对对照</footer></section>
+<section><header>结果分析　 /　 控制实验、特征几何与适用范围</header>
+<h1>取消余弦衰减后，差距怎么变？</h1>
+<aside><b>优势仍在。</b>预热后恒定时，Early 相对 Late 的五个差值为 +1.42、+1.12、+1.72、+1.15、+0.99 点。尽管四组准确率都比余弦计划低，组间差距没有明显缩小。</aside>
+<table><tr><th>配对差（百分点）</th><th>余弦衰减 [95% 区间]</th><th>预热后恒定 [95% 区间]</th></tr><tr><td>Early − Late</td><td>+1.20 [0.65, 1.74]</td><td>+1.28 [0.75, 1.80]</td></tr><tr><td>Early − Fixed25</td><td>+0.82 [0.16, 1.51]</td><td>+0.97 [0.46, 1.49]</td></tr><tr><td>Late − Fixed25</td><td>−0.38 [−0.87, 0.13]</td><td>−0.31 [−0.82, 0.19]</td></tr></table>
+<p>直接比较两套计划下的 Early−Late，恒定减余弦为 <b>+0.084 点</b>，95% 区间 [−0.654, +0.834]。数据不支持“Early 只因赶上较大学习率才领先”的解释，也不足以证明学习率不影响优势。Early 同时意味着后期有更多无标签图，这两种解释仍无法拆开。</p>
+<small>组内按种子与测试图片共同配对，分层 bootstrap 20,000 次。每套计划的 Early−Late、Early−Fixed25、Late−Fixed25 三项检验分别做 Holm 校正；区间为未校正的 95% 百分位区间。跨计划差中差和 Shuffled 相关比较为探索性分析，只有五个种子，区间是近似的。</small>
+<h2>类别聚得更紧，能否迁移到测试图？</h2>
+<img src="figures/cdnv.svg" alt="标注图与测试图的 CDNV 对比">
+<p>CDNV 将两类各自的类内方差取平均，再除以两类中心距离的平方，最后对不同类别对取平均，越小表示同类相对更紧。余弦组中，Late 的标注图 CDNV 低于 Fixed25，测试图上却更高。仅看训练图上的聚类紧密程度会误判泛化表现。恒定组的测试 CDNV 也是 Early 最低（1.712），但 Late 的 CDNV 低于 Fixed25，准确率却更低。</p>
+<h2>限制与后续验证</h2>
+<p>余弦组混用 3090 和 4090。只看 Early、Late 使用同型号 GPU 的种子 2、3、4，差值均为正，均值 +0.88 点。恒定组统一使用一张 4090。这减少了组内硬件差异，但跨计划比较仍有硬件差异。下一步宜在同一硬件上匹配学习率总和，再独立训练 19,400 步验证长预算表现。</p>
+<footer>03　 /　 证据边界与复核</footer></section></html>

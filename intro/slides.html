@@ -106,13 +106,13 @@
       </table>
       <div class="table-note">LP-5k 测试准确率（%）。短预算下标签进损失更快；长预算下无标签的 SimCLR 反超。<br>
         作者：CIFAR-10，10% 标签，ResNet-18；970 步 3 个种子，9,700 / 19,400 步 5 个种子。<br>
-        团队复现：970 / 19,400 步趋势一致（seed 0，LP-50k）。</div>
+        团队复现（LP-5k，种子 0）：短训练 SupCon 领先 14.81 点，长训练 SimCLR 领先 3.65 点。</div>
     </div>
     <div class="col-right">
       <div class="card"><div class="card-label">SECTION 6 · 晚而短</div>
         在 19,400 步 SimCLR 之后短接 485 步 SupCon：<span class="nw">LP-5k</span> 85.8 → 87.7。</div>
       <div class="card"><div class="card-label">APPENDIX C · 固定比例</div>
-        每批固定 10% / 25% / 50% 标签；验证集上选了 25%。</div>
+        均匀抽样（约 10%）与固定 25%、50% 相比，作者在验证集上选了 25%。</div>
     </div>
   </div>
   <div class="bridge">
@@ -120,7 +120,7 @@
     <div class="bridge-main">在 SupCon+U 中固定 5,000 个标签与 1,241,600 次标签抽样，<b>只改变每批标签比例随训练推进的排布</b>。</div>
     <div class="bridge-groups"><span>Fixed25</span><span>Early 37.5%→12.5%</span><span>Late 12.5%→37.5%</span><span>Shuffled</span></div>
   </div>
-  <div class="footer"><span>已有证据</span><span>原论文表 A.6 / Section 6 / Appendix C</span></div>
+  <div class="footer"><span>已有证据</span><span>Alyosify 等，2026 · arXiv:2612.02929v1 · 表 A.6、第 6 节与附录 C</span></div>
 </section>
 
 <section class="slide">
@@ -130,7 +130,7 @@
 </section>
 
 <section class="slide">
-  <h2>四组时间表：同样的总标签抽样，5 个种子</h2>
+  <h2>余弦学习率下，Early 在五个种子上都领先 Late</h2>
   <img class="schedule-img" src="../figures/schedule.png" alt="Four labeled-share schedules">
   <div class="results-row">
     <div class="results-table">
@@ -155,33 +155,20 @@
 </section>
 
 <section class="slide">
-  <h2>怎么读：顺序有影响，但严格两段式不是必要条件</h2>
-  <div class="two-col">
+  <h2>取消余弦衰减后，Early 仍在五个种子上领先 Late</h2>
+  <div class="two-col" style="margin-top:.4in">
     <div class="col-left">
-      <div class="finding"><span class="badge"></span><span><b>Early − Late = +1.20</b> 点，5/5 个种子为正；Early − Fixed25 = +0.82 点。</span></div>
-      <div class="finding"><span class="badge orange"></span><span><b>Late ≈ Fixed25</b>：差 −0.38 点，±1 点内等价（TOST p=0.008）。后置高标签没有收益。</span></div>
-      <div class="finding"><span class="badge gray"></span><span><b>Early ≈ Shuffled</b>：只差 +0.16 点，±1 点内等价；随机穿插也能拿到大部分收益。</span></div>
-      <div class="finding"><span class="badge"></span><span><b>与论文 Section 6 不矛盾</b>：那里比较标签是否进入损失；这里标签始终在损失里，只改比例随时间的排布。</span></div>
+      <div class="finding"><span class="badge"></span><span><b>余弦衰减：前半程占学习率总和的 80.13%。</b><br>Early 把更多标签放在了学习率较高的阶段。</span></div>
+      <div class="finding"><span class="badge orange"></span><span><b>预热后恒定：前半程占 48.72%。</b><br>仍用 485 步预热，之后保持 0.25。四种策略都在同一张 RTX 4090 上训练。</span></div>
+      <div class="finding"><span class="badge gray"></span><span>学习率加权的抽样比例描述训练安排，不能当作标签对梯度的实际贡献。</span></div>
     </div>
-    <div class="col-right">
-      <div class="panel">
-        <div class="panel-title">限制</div>
-        <ul>
-          <li>只测了 CIFAR-10、ResNet-18、9,700 步、5 个种子。</li>
-          <li>Shuffled − Fixed25 = +0.66，原始 p = 0.053，不能说批次波动本身已被证明。</li>
-          <li>±1 点等价界只给初步判断；CDNV-测试方向一致（Early 1.392，Late 1.667）。</li>
-        </ul>
-        <div class="panel-title">下一步</div>
-        <ul>
-          <li>19,400 步稳健性检查。</li>
-          <li>更多种子 / 数据集，检查结论的适用范围。</li>
-          <li>整理最终报告与逐次实验记录。</li>
-        </ul>
-      </div>
+    <div class="col-right panel">
+      <div class="panel-title">恒定组：Early − Late = +1.28 点</div>
+      <ul><li>恒定组：Early 80.12%，Late 78.84%。配对差的 95% 区间为 [0.75, 1.80] 点。</li><li>两套计划的差中差为 +0.084 点，95% 区间 [−0.654, +0.834]。</li><li>余弦组只看使用同型号显卡的种子 2、3、4，Early 仍领先 Late 0.88 个百分点。子集仅供参考。</li><li>余弦组 Early 比随机穿插只高 0.16 个百分点，95% 区间为 [−0.55, +0.84]，没有证据表明必须分成两段。</li></ul>
     </div>
   </div>
-  <div class="takeaway">当前设置下的答案：让高标签批次更早出现更有效；随机穿插也能拿到大部分收益，严格“前高后低”不是必要条件。</div>
-  <div class="footer"><span>解释与下一步</span><span>初步结果，需更长预算验证</span></div>
+  <div class="takeaway">恒定组领先 1.28 点，余弦组领先 1.20 点。优势仍在，但不能断言学习率没有影响。</div>
+  <div class="footer"><span>CIFAR-10 · ResNet-18 · 9,700 步</span><span>每套计划 4 组 × 5 个种子</span></div>
 </section>
 </body>
 </html>

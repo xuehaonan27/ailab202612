@@ -39,7 +39,7 @@
   <div class="kicker">课程项目 · 选题说明</div>
   <h1>有限标注下，什么时候多用标签最有效？</h1>
   <div class="subtitle">半监督对比学习（SupCon+U）中的批次标注比例时间表</div>
-  <div class="meta">2026 年 12 月 · 研究计划与初步结果 · 初步结果截至 12 月 15 日（5 个种子）</div>
+  <div class="meta">2026 年 12 月 · 研究计划与初步结果 · 更新至 12 月 21 日（5 个种子）</div>
 
   <div class="cols">
     <div class="col left">
@@ -49,7 +49,7 @@
       <h2>2. 已有证据与空白</h2>
       <ul>
         <li>原论文（LP-5k）显示训练预算会改变排名：970 步 SimCLR 62.8、SupCon 77.8、SupCon+U 73.7；19,400 步分别为 85.8、81.5、80.7。</li>
-        <li>论文 Section 6：标签晚而短有效——19,400 步 SimCLR 后短接 485 步 SupCon，LP-5k 从 85.8 到 87.7。Appendix C 比较每批固定 10% / 25% / 50% 标签，验证集上选 25%。</li>
+        <li>论文 Section 6：标签晚而短有效——19,400 步 SimCLR 后短接 485 步 SupCon，LP-5k 从 85.8 到 87.7。Appendix C 比较均匀抽样（约 10%）和固定 25%、50%，验证集上选 25%。</li>
         <li>尚未回答：在 SupCon+U 中，标签始终在损失里、累计标签抽样固定时，只改变每批标签比例随时间的排布。</li>
       </ul>
 
@@ -69,12 +69,12 @@
       <ul>
         <li>5 个种子（0–4）。预先计划的主比较：Early−Late、Early−Fixed25、Late−Fixed25；配对 bootstrap，三个主比较做 Holm 校正。</li>
         <li>同一种子固定一份标注划分；四组共享初始化、增强流，以及标注池 / 无标签池的打乱顺序（独立 RNG 流，<span style="white-space:nowrap">--pair_streams 1</span>）。</li>
-        <li>训练配方保持作者实现：ResNet-18、SGD、cosine + 5% warmup，τ<sub>l</sub>=0.1、τ<sub>u</sub>=0.5。主指标 LP-5k：冻结编码器，仅用 5,000 个标签训练线性分类器；辅以 CDNV 与训练成本。测试集只作最终评估。</li>
+        <li>训练配方保持作者实现：ResNet-18、SGD、cosine + 5% warmup，τ<sub>l</sub>=0.1、τ<sub>u</sub>=0.5。主指标 LP-5k：冻结编码器，仅用 5,000 个标签训练线性分类器；辅以 CDNV 与训练成本。训练中记录测试集诊断曲线；主指标取最后一步，不按曲线选模型。</li>
       </ul>
     </div>
 
     <div class="col right">
-      <h2>5. 初步结果（9,700 步，5 seeds，LP-5k %）</h2>
+      <h2>5. 余弦组结果（9,700 步，5 seeds，LP-5k %）</h2>
       <table>
         <thead><tr><th class="l">组别</th><th>均值 ± 标准差</th></tr></thead>
         <tbody>
@@ -88,21 +88,21 @@
 
       <h2>6. 结果解读</h2>
       <ul>
-        <li><b>Early − Late = +1.20 点</b>（95% CI 0.65 到 1.74；5/5 种子为正；Holm p=0.00015）；Early − Fixed25 = +0.82（Holm p=0.029）。早期多用标签更好。</li>
-        <li><b>Late − Fixed25 = −0.38</b>（不显著；TOST ±1 点 p=0.008，可认为等价）。后期多用标签没有收益。</li>
+        <li><b>Early − Late = +1.20 点</b>（95% CI 0.65 到 1.74；5/5 种子为正；Holm p=0.00015）；Early − Fixed25 = +0.82（Holm p=0.029）。该结果对应余弦衰减。</li>
+        <li><b>Late − Fixed25 = −0.38</b>（不显著；TOST ±1 点 p=0.008，可认为等价）。未观察到后置的优势。</li>
         <li><b>Early ≈ Shuffled</b>：差 +0.16（TOST ±1 点 p=0.008）；Shuffled − Fixed25 = +0.66，原始 p=0.053。随机穿插也能拿到大部分收益；但“批次波动本身有帮助”尚未确立。</li>
         <li>CDNV-测试：Early 1.392 &lt; Fixed25 1.591 &lt; Late 1.667，方向与 LP-5k 一致。</li>
         <li>与论文 Section 6 的关系：Section 6 比较标签是否进入损失；本实验标签始终在损失中，只改变批次比例的时间表。</li>
       </ul>
 
-      <h2>7. 判断与下一步</h2>
+      <h2>7. 追加对照与局限</h2>
       <ul>
-        <li>若 Early 在更多种子下仍高于 Late 与 Fixed25，支持“前期加强监督”；若结果随种子反转，则报告未观察到稳定收益。</li>
+        <li>余弦计划前半程占学习率总和的 80.13%。保留 485 步预热后改用恒定学习率，此比例为 48.72%。</li>
         <li>限制：仅 CIFAR-10、ResNet-18、9,700 步、5 seeds；±1 点等价界和少量种子只适合初步判断。</li>
-        <li>下一步：预算允许时把四组扩展到 19,400 步；报告逐次记录、CDNV 与训练成本，整理最终报告。</li>
+        <li>余弦组只看同型号 GPU 的种子 2、3、4，Early 比 Late 高 0.88 点。该子集仅作描述性检查。</li>
       </ul>
 
-      <div class="highlight">当前设置下的答案：让高标签批次更早出现更有效；随机穿插也能拿到大部分收益，严格“前高后低”不是必要条件。</div>
+      <div class="highlight">恒定组（同一张 4090）：Early 80.12%，Late 78.84%，差 +1.28 点 [0.75, 1.80]，五次都为正。两计划间的差中差为 +0.084 点 [−0.654, +0.834]。取消衰减后优势仍在，但不能断言学习率没有影响。</div>
       <div class="small">已完成的核对：从作者公开 results 复算论文表 A.6 的 9 个格；团队复现 SimCLR / SupCon 在 970 与 19,400 步的趋势（seed 0）。</div>
     </div>
   </div>

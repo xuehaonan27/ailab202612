@@ -91,7 +91,16 @@ python scripts/course_results_figure.py --root results/course_main_s5.zip --out 
 
 ## 追加对照
 
-建议先做同样 9,700 步、预热后恒定学习率的实验，检查 Early 的优势在取消余弦衰减后是否保留。另一项对照保留余弦衰减，将训练延长到 19,400 步。两者都使用原来的四组和五个种子。下列入口已提供，历史结果中未包含这两项训练。
+建议先做同样 9,700 步、预热后恒定学习率的实验，检查 Early 的优势在取消余弦衰减后是否保留。另一项对照保留余弦衰减，将训练延长到 19,400 步。两者都使用原来的四组和五个种子。恒定组已完成，19,400 步四组对照尚未运行。
+
+在课程仓库运行 `python3 code/compare_lr.py`（需 NumPy）和 `python3 code/plot_cdnv.py`（仅标准库）。前者用两份 ZIP、逐次记录及上游 `210af00` 的 `results/test_labels_cifar10.npy` 核对 40 次运行，后者生成 CDNV 图。差中差对种子和图片共同配对，按相同的五维差值向量分组做多项抽样，与按图片有放回抽样同分布。
+
+在课程仓库记下 `COURSE=$PWD`，切换到应用补丁的作者仓库执行：
+
+```bash
+python scripts/course_report.py --root "$COURSE/results/e100_cosine.zip"
+python scripts/course_report.py --lr-schedule constant --root "$COURSE/results/e100_constant.zip"
+```
 
 ```bash
 bash scripts/run_course_main.sh --lr-schedule constant
