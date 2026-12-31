@@ -1,68 +1,69 @@
 \section{Experimental Design}
 \label{sec:setup}
 
-\subsection{SupCon+U with a Variable Batch Composition}
-We use the unified contrastive formulation of \citet{alyosify2026where}. A batch contains $B=512$ images, each augmented twice, producing $2B=1024$ views with $\ell_2$-normalized projections $z_1,\ldots,z_{2B}$. Let $n(i)$ denote the source image of view $i$. For SupCon+U, the group of a source image is its class if the image is labeled, and a unique instance identifier if it is unlabeled:
+\subsection{SupCon+U and positive pairs}
+Each batch contains $B=512$ images. Two augmentations per image yield $2B$ views with unit-normalized projections $z_i$. Let $n(i)$ be the zero-based training image index of view $i$. Following \citet{alyosify2026where}, we assign images in the labeled pool $\mathcal{I}_\ell$ their class identifier $y_n\in\{0,\ldots,C-1\}$ and use disjoint identifiers for unlabeled images,
 \begin{equation}
 g_n=
 \begin{cases}
-y_n, & n\text{ is labeled},\\
-n, & n\text{ is unlabeled}.
+y_n, & n\in\mathcal{I}_\ell,\\
+C+n, & n\notin\mathcal{I}_\ell .
 \end{cases}
 \label{eq:groups}
 \end{equation}
-The positive set of view $i$ is $\mathcal{P}(i)=\{p\neq i:g_{n(p)}=g_{n(i)}\}$, and the loss is
+For anchor $i$, the positive set is $\mathcal{P}(i)=\{p\ne i:g_{n(p)}=g_{n(i)}\}$. Define $u_{ia}=z_i^\top z_a/\tau_i$. We minimize
 \begin{equation}
-\mathcal{L}=\frac{1}{2B}\sum_{i=1}^{2B}\frac{-1}{|\mathcal{P}(i)|}\sum_{p\in\mathcal{P}(i)}
-\log\frac{\exp(z_i^\top z_p/\tau_i)}{\sum_{a\neq i}\exp(z_i^\top z_a/\tau_i)},
+\mathcal{L}=-\frac{1}{2B}\sum_{i=1}^{2B}\frac{1}{|\mathcal{P}(i)|}\sum_{p\in\mathcal{P}(i)}
+\log\frac{\exp(u_{ip})}{\sum_{a\ne i}\exp(u_{ia})} .
 \label{eq:loss}
 \end{equation}
-where $\tau_i=\tau_\ell=0.1$ if the anchor image is labeled and $\tau_i=\tau_u=0.5$ otherwise. Labeled anchors therefore treat all views of same-class labeled images as positives, whereas unlabeled anchors have only the other view of the same image as a positive; every view in the batch still acts as a negative. Because the temperature depends on the anchor, the contribution of a labeled--unlabeled pair is asymmetric, following the SupCon+U recipe of \citet{alyosify2026where}. In a batch with $b$ labeled images, $b$ slots use class-level pairing and the remaining $B-b$ slots use instance-level pairing.
+The denominator includes every view except the anchor itself. Views from other groups are negatives. A labeled anchor has positives from its own image and any other labeled images of its class. An unlabeled anchor can match only views of its own image. The anchor temperature $\tau_i$ is 0.1 for labeled images and 0.5 for unlabeled images. A labeled and an unlabeled image thus enter each other's denominators at different temperatures. These values stay fixed as the count of each anchor type changes.
 
-\subsection{Batch-Composition Schedules}
-At step $t\in\{0,\ldots,9699\}$, let $b_t$ be the number of labeled images in the batch and let $s_t=b_t/B$ be the labeled share. We consider four schedules:
-\begin{itemize}
-  \item \textbf{Fixed25}: $b_t=128$ ($s_t=25\%$) for all steps.
-  \item \textbf{Early}: $b_t=192$ ($37.5\%$) for the first 4,850 steps and $b_t=64$ ($12.5\%$) for the last 4,850 steps.
-  \item \textbf{Late}: $b_t=64$ for the first 4,850 steps and $b_t=192$ for the last 4,850 steps.
-  \item \textbf{Shuffled}: the same 4,850 high-share and 4,850 low-share batches as Early and Late, randomly permuted. The permutation is drawn once per seed.
-\end{itemize}
-Every schedule accumulates
+\subsection{Allocating a fixed number of draws}
+Let $b_t$ count labeled images at step $t$ and $s_t=b_t/B$ denote their share. We split the 9,700 updates into two halves of 4,850 steps. \textbf{Fixed25} draws 128 labeled images at each step. \textbf{Early} draws 192 in the first half and 64 in the second. \textbf{Late} reverses those counts. \textbf{Shuffled} randomly permutes the sequence of 4,850 counts of 192 and 4,850 counts of 64 once per seed. The two shares lie 12.5 percentage points on either side of the reference share. This symmetric choice keeps both pools active at every step. The remaining $B-b_t$ slots always come from the unlabeled pool. Every schedule uses the same number of labeled draws,
 \begin{equation}
 \begin{aligned}
-D&=\sum_{t=0}^{9699} b_t
-=9{,}700\times128 \\
-&=4{,}850\times192+4{,}850\times64
-=1{,}241{,}600.
+D=\sum_{t=0}^{9699} b_t
+ &=9{,}700\times128\\
+ &=4{,}850\times(192+64)=1{,}241{,}600 .
 \end{aligned}
 \label{eq:draws}
 \end{equation}
-labeled draws. The pool still contains only the same 5,000 unique labeled images; a draw counts a repeated use (on average, each labeled image is drawn 248 times across a run). Early, Late, and Shuffled have the exact same multiset of batch compositions $\{b_t\}$, so they match not only the total labeled draws but also the number of labeled anchors, unlabeled anchors, and class-positive slots at every batch size. They differ only in when the high- and low-share batches occur. Fixed25 matches $D$ but uses a different batch-composition distribution.
+This amounts to 248.32 draws per labeled image and 82.77 per unlabeled image on average. Early allocates three quarters of its labeled draws to the first half. Late allocates one quarter.
 
-This distinction is important because equal labeled draws do not imply equal expected class-positive pairs. Under class-balanced sampling with $C=10$ classes, the expected number of unordered same-class pairs of distinct images in a batch of $b$ labeled images is proportional to $\binom{b}{2}$. At equal total draws, the high/low mixture has
+\paragraph{What the contrasts measure.}
+Early, Late, and Shuffled share the same multiset of per-step labeled counts. They divide each image stream into batches at different positions. The particular images that meet in a batch, their augmentations, and the realized number of same-class pairs can therefore differ. Early versus Late tests the effect of reversing the \emph{count schedule}. Comparing Early with Fixed25 also changes the distribution of counts.
+
+Consider two distinct images drawn uniformly from the balanced labeled pool. Their probability of sharing a class is $499/4{,}999$. Under this sampling model, the expected number of unordered same-class pairs among $b$ labeled images is proportional to $\binom{b}{2}$. The expected ratio for an equal mixture of high and low counts relative to Fixed25 is
 \begin{equation}
-\frac{\binom{192}{2}+\binom{64}{2}}{2\binom{128}{2}}\approx 1.252
+\frac{\binom{192}{2}+\binom{64}{2}}{2\binom{128}{2}}\approx 1.252 .
 \label{eq:pairratio}
 \end{equation}
-times as many expected same-class pairs as Fixed25. Early, Late, and Shuffled share this factor identically; thus only comparisons among those three isolate ordering, while Early vs.\ Fixed25 also includes a difference in class-positive abundance.
+This calculation concerns pairs of distinct labeled images. Equation~\eqref{eq:loss} averages over each anchor's positives, so a 25.2\% increase in expected pairs does not imply a proportional increase in gradient magnitude.
 
-\subsection{Training, Evaluation, and Statistics}
+\subsection{Training and evaluation}
 \paragraph{Data and model.}
-We use CIFAR-10 \citep{krizhevsky2009cifar} (50,000 training and 10,000 test images, 10 classes). For each seed $s\in\{0,\ldots,4\}$, we sample 500 labeled images per class (5,000 total, 10\%); the remaining 45,000 images are used without labels. The test set is used only for final evaluation. The encoder is a ResNet-18 \citep{he2016resnet} producing 512-dimensional features, followed during pretraining by a two-layer projection head (512--512--128, batch norm and ReLU in the hidden layer). We use the SimCLR augmentation pipeline: random resized crop (scale 0.2--1), horizontal flip, color jitter (0.4, 0.4, 0.4, 0.1; $p=0.8$), and grayscale ($p=0.2$). Pretraining uses SGD with momentum 0.9, weight decay $10^{-4}$, batch size 512 images (1,024 views), and 9,700 optimizer steps (100 passes over the full training set).
+For each seed from 0 to 4, we select 500 images per class from the 50,000 CIFAR-10 training images \citep{krizhevsky2009cifar}. We use their labels during pretraining and treat the other 45,000 images as unlabeled. Our ResNet-18 \citep{he2016resnet} uses a stride-one $3\!\times\!3$ initial convolution and omits the initial max pool. A two-layer projection head maps 512 features through a 512-unit hidden layer with batch normalization and ReLU to 128 outputs. We use random resized crops (scale 0.2--1), horizontal flips, color jitter with probability 0.8, and grayscale with probability 0.2.
 
-\paragraph{Learning-rate schedules and controls.}
-The base learning rate is 0.25. All runs start with a linear warmup over the first 485 steps (5\%). The main block then decays the learning rate with a cosine schedule to zero. In a second block, we keep the learning rate constant at 0.25 after warmup. Changing batch composition does not reset the optimizer state or the learning-rate progress. For each seed, all four schedules share the labeled split, network initialization, and separate RNG streams for the labeled pool, unlabeled pool, and augmentation transforms. Because the per-step number of labeled images differs, the exact image-to-augmentation pairings at a given step are not forced to be identical across arms; the pairing shares the split, initialization, and streams rather than identical batches. Pretraining runs used four GPUs of two models (RTX 4090 and RTX 3090) for the cosine block; the entire constant-learning-rate block used one RTX 4090. Constant-LR runs took about 8.3 minutes and 5.49\,GiB peak allocated memory each.
+\paragraph{Optimization and pairing.}
+The reference code counts $\lfloor50{,}000/512\rfloor=97$ updates per nominal epoch. We run 100 such epochs with SGD (momentum 0.9, weight decay $10^{-4}$). The learning rate rises linearly to 0.25 over 485 steps. It then follows cosine decay in the main experiment or remains at 0.25 in the control. Changing $b_t$ leaves the optimizer state and learning-rate schedule intact.
 
-\paragraph{Linear probing.}
-After pretraining, we freeze the encoder and extract its 512-dimensional features for all training images. Features are standardized; a multinomial logistic regression is trained using only the same 5,000 labeled images. Its $\ell_2$ regularization is selected on 20\% of those labels and the classifier is then refitted on all 5,000. The accuracy on the 10,000 test images is \textbf{LP-5k}, our primary metric. As an oracle diagnostic used only for baseline reproduction, \textbf{LP-50k} trains the same probe with all 50,000 labels.
+For a given seed, all four strategies share the split, initialization, and draw order within each pool. Separate random generators supply the two sampling streams and the augmentations. Each run starts from scratch. The cosine runs used RTX 3090 and RTX 4090 GPUs. All 20 constant-rate runs used one RTX 4090, taking about 8.3 minutes and 5.49\,GiB of peak allocated memory per run.
+
+\paragraph{Linear evaluation.}
+We freeze the final encoder and standardize its features using the mean and standard deviation across all 50,000 training images. LP-5k fits multinomial logistic regression using the same 5,000 labels available during pretraining. We reserve a stratified 20\% of those labels to choose the $\ell_2$ penalty from $10^{-6},10^{-5},\ldots,10^{-1}$ and refit on all 5,000. This split applies only to the probe. LP-50k uses all training labels and serves as a reference in the baseline comparison.
+
+The reported accuracy is the fraction of the 10,000 test images classified correctly. By default, the reference training code logs intermediate test-set $k$-NN accuracy and class geometry. Our comparisons use the encoder at the scheduled final update for every run, and the probe selects its penalty from training labels. The archived predictions support checks of the final scores but do not contain intermediate evaluation logs.
 
 \paragraph{Class geometry.}
-For a set of images $S$ with class labels, let $\mu_c$ be the mean encoder feature of class $c$ and $\sigma_c^2$ the mean squared distance of class-$c$ features to $\mu_c$. The class-distance normalized variance is
+Let $\mu_c$ be the mean of the unnormalized encoder features in class $c$ and $\sigma_c^2$ their mean squared distance to $\mu_c$. We compute CDNV on the labeled pool and on the test set separately,
 \begin{equation}
-\mathrm{CDNV}(S)=\frac{1}{C(C-1)}\sum_{c\neq c'}\frac{\sigma_c^2+\sigma_{c'}^2}{2\|\mu_c-\mu_{c'}\|^2},
+\mathrm{CDNV}=\frac{1}{C(C-1)}\sum_{c\ne c'}\frac{\sigma_c^2+\sigma_{c'}^2}{2\|\mu_c-\mu_{c'}\|^2}.
 \label{eq:cdnv}
 \end{equation}
-computed on unnormalized 512-dimensional features \citep{galanti2022neural}. Lower CDNV means tighter, better-separated classes. We report CDNV on the 5,000 labeled training images and on the 10,000 test images.
+Lower values indicate less within-class variation relative to class separation. Test labels enter this diagnostic only after feature extraction.
 
-\paragraph{Statistical protocol.}
-Results are paired by seed. We predefine three primary contrasts per learning-rate schedule: Early$-$Late, Early$-$Fixed25, and Late$-$Fixed25. We compute 95\% percentile confidence intervals with 20,000 bootstrap resamples stratified over seeds and test images \citep{efron1993introduction}, apply Holm correction \citep{holm1979simple} to the three primary $p$-values within each schedule, and separately report two one-sided tests (TOST) for equivalence within a $\pm1$-point margin, unadjusted. Comparisons involving Shuffled and the cross-schedule difference-in-differences are exploratory and unadjusted. All five per-seed values and prediction archives are retained for independent audit.
+\subsection{Paired statistical analysis}
+We compare accuracies within each seed and average the five differences in percentage points. To account for reuse of the same test images, we resample seed indices and image indices with replacement, applying the same indices to every method in a comparison. We use 20,000 bootstrap replicates \citep{efron1993introduction} and report percentile 95\% intervals. For each contrast, we double the smaller of the proportions of nonpositive and nonnegative bootstrap differences and clip the result to $[1/20{,}000,1]$, following the reference implementation. We report values below 0.001 as a bound. Resampling preserves pairing but cannot increase the number of independent training seeds.
+
+Within each learning-rate policy we apply Holm's correction \citep{holm1979simple} to three planned comparisons (Early versus Late, Early versus Fixed25, and Late versus Fixed25). Comparisons involving Shuffled and the interaction between learning rate and sampling order are exploratory. We assess equivalence separately with two one-sided tests (TOST) at the 5\% level, without multiplicity correction. Following \citet[Table~A.7]{alyosify2026where}, we first use a margin of one percentage point. Since a gain smaller than one point may still matter here, we also check a half-point margin using the same predictions.

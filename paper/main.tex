@@ -8,7 +8,7 @@
 \usepackage{amssymb}
 \usepackage{booktabs}
 \usepackage{graphicx}
-\usepackage{multirow}
+\usepackage{balance}
 \usepackage{xcolor}
 
 \definecolor{cvprblue}{rgb}{0.21,0.49,0.74}
@@ -16,7 +16,7 @@
 
 \hypersetup{
   pdftitle={When Should Scarce Labels Appear? Temporal Batch Scheduling for Semi-Supervised Contrastive Learning},
-  pdfauthor={Haonan Xue},
+  pdfauthor={Haonan Xue and Changshu Yan},
   pdfkeywords={contrastive learning, semi-supervised learning, SupCon+U, label scheduling, representation learning}
 }
 
@@ -25,9 +25,14 @@
 
 \title{When Should Scarce Labels Appear?\\Temporal Batch Scheduling for Semi-Supervised Contrastive Learning}
 
-\author{Haonan Xue\\
-Peking University\\
-{\tt\small xuehaonan27@gmail.com}
+\author{%
+  Haonan Xue\thanks{Equal contribution.}\\
+  Peking University\\
+  {\ttfamily\small xuehaonan27@gmail.com}
+  \and
+  Changshu Yan\footnotemark[1]\\
+  Peking University\\
+  {\ttfamily\small 2601112143@stu.pku.edu.cn}
 }
 
 \begin{document}
@@ -42,6 +47,8 @@ Peking University\\
 \input{sections/6_discussion}
 \input{sections/7_conclusion}
 
+\clearpage
+\balance
 {\small
 \bibliographystyle{ieeenat_fullname}
 \bibliography{main}
