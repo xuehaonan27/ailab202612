@@ -28,8 +28,10 @@ def bootstrap(scores, draws=20_000, chunk=500):
         # Use the same image counts and seed indices for every method.
         weights = rng.multinomial(images, probs, size=size).astype(np.float32) / images
         indices = rng.integers(seeds, size=(size, seeds))
-        acc = {key: np.take_along_axis(weights @ x.T, indices, axis=1).mean(axis=1)
-               for key, x in hits.items()}
+        # Accelerate can raise spurious FP flags for this float32 matmul.
+        with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+            acc = {key: np.take_along_axis(weights @ x.T, indices, axis=1).mean(axis=1)
+                   for key, x in hits.items()}
         for (lr, a, b), delta in diffs.items():
             delta[start:start + size] = acc[lr, a] - acc[lr, b]
     return {key: 100 * delta for key, delta in diffs.items()}
