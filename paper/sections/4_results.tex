@@ -1,0 +1,87 @@
+\section{Results}
+\label{sec:results}
+
+\subsection{Baseline Reproduction}
+Before varying the schedule, we verify that our pipeline reproduces the reference setting. We recomputed all nine mean cells of Table~A.6 in \citet{alyosify2026where} from the authors' public records; all matched to one decimal place. We then trained SimCLR and SupCon from scratch at 970 and 19,400 steps with seed 0. Table~\ref{tab:baselines} reports the comparison. At 970 steps, SupCon beats SimCLR by 14.81 points in LP-5k (77.95 vs.\ 63.14); at 19,400 steps, SimCLR leads by 3.65 points (85.43 vs.\ 81.78). The same crossover appears in the all-label LP-50k probe. Our paired five-seed Fixed25 mean is 80.96, close to the author-reported 80.86 $\pm$ 0.54 for the same fixed 25\% recipe. These checks confirm that the loss, label split, augmentation, optimizer, and linear evaluation behave as intended before we compare schedules.
+
+\begin{table}[t]
+  \centering
+  \caption{Baseline reproduction (test accuracy, \%). Author values are means over 3 seeds at 970 steps and 5 seeds at 19,400 steps; our runs use seed 0. All nine cells of the author's Table~A.6 were also recomputed to one decimal place.}
+  \label{tab:baselines}
+  \setlength{\tabcolsep}{2.4pt}
+  \footnotesize
+  \begin{tabular}{@{}lrrrrrr@{}}
+    \toprule
+    & & \multicolumn{2}{c}{Author} & \multicolumn{2}{c}{Ours (seed 0)} \\
+    \cmidrule(lr){3-4}\cmidrule(lr){5-6}
+    Method & Steps & LP-50k & LP-5k & LP-50k & LP-5k \\
+    \midrule
+    SimCLR & 970 & 67.14 & 62.82 & 67.19 & 63.14 \\
+    SupCon & 970 & 80.48 & 77.78 & 79.82 & 77.95 \\
+    SimCLR & 19,400 & 87.83 & 85.82 & 87.73 & 85.43 \\
+    SupCon & 19,400 & 83.89 & 81.51 & 84.52 & 81.78 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Main Comparison under Cosine Decay}
+\begin{table*}[t]
+  \centering
+  \caption{Main results over five paired seeds. LP-5k is mean $\pm$ sample standard deviation (\%). CDNV is the five-seed mean on the 5,000 labeled training images and the 10,000 test images (lower is tighter). Bold marks the best LP-5k and lowest CDNV in each block.}
+  \label{tab:main}
+  \setlength{\tabcolsep}{4.2pt}
+  \small
+  \begin{tabular}{@{}lccccccc@{}}
+    \toprule
+    & & \multicolumn{3}{c}{Cosine decay} & \multicolumn{3}{c}{Warmup + constant LR} \\
+    \cmidrule(lr){3-5}\cmidrule(lr){6-8}
+    Schedule & Labeled share, 1st/2nd half & LP-5k (\%) & CDNV$_{\rm lab}$ & CDNV$_{\rm test}$ & LP-5k (\%) & CDNV$_{\rm lab}$ & CDNV$_{\rm test}$ \\
+    \midrule
+    Fixed25 & 25.0\% / 25.0\% & 80.96 $\pm$ 0.43 & 0.553 & 1.591 & 79.15 $\pm$ 0.25 & 0.740 & 1.961 \\
+    Early & 37.5\% / 12.5\% & \textbf{81.78} $\pm$ 0.51 & \textbf{0.492} & \textbf{1.392} & \textbf{80.12} $\pm$ 0.18 & \textbf{0.677} & \textbf{1.712} \\
+    Late & 12.5\% / 37.5\% & 80.58 $\pm$ 0.28 & 0.518 & 1.667 & 78.84 $\pm$ 0.16 & 0.693 & 1.890 \\
+    Shuffled & random mix & 81.62 $\pm$ 0.34 & 0.566 & 1.592 & 79.70 $\pm$ 0.21 & 0.776 & 1.858 \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\begin{table*}[t]
+  \centering
+  \caption{Paired differences in LP-5k (percentage points) with 95\% stratified bootstrap confidence intervals. For the three primary comparisons, $p$ is Holm-adjusted within each learning-rate schedule; for exploratory comparisons ($^\dagger$), $p$ is unadjusted. TOST reports the unadjusted $p$-value for equivalence within a $\pm1$-point margin.}
+  \label{tab:contrasts}
+  \setlength{\tabcolsep}{3.7pt}
+  \small
+  \begin{tabular}{@{}lcccccc@{}}
+    \toprule
+    & \multicolumn{3}{c}{Cosine decay} & \multicolumn{3}{c}{Warmup + constant LR} \\
+    \cmidrule(lr){2-4}\cmidrule(lr){5-7}
+    Contrast & $\Delta$ [95\% CI] & $p$ & TOST & $\Delta$ [95\% CI] & $p$ & TOST \\
+    \midrule
+    Early $-$ Late & +1.20 [+0.65, +1.74] & 0.00015 & 0.76 & +1.28 [+0.75, +1.80] & 0.0003 & 0.86 \\
+    Early $-$ Fixed25 & +0.82 [+0.16, +1.51] & 0.029 & 0.29 & +0.97 [+0.46, +1.49] & 0.0006 & 0.44 \\
+    Late $-$ Fixed25 & $-$0.38 [$-$0.87, +0.13] & 0.132 & 0.008 & $-$0.31 [$-$0.82, +0.19] & 0.215 & 0.004 \\
+    \midrule
+    Shuffled $-$ Fixed25$^\dagger$ & +0.66 [$-$0.01, +1.37] & 0.053 & 0.16 & +0.55 [+0.07, +1.04] & 0.0275 & 0.035 \\
+    Shuffled $-$ Late$^\dagger$ & +1.04 [+0.42, +1.64] & 0.0021 & 0.55 & +0.86 [+0.36, +1.36] & 0.0015 & 0.29 \\
+    Early $-$ Shuffled$^\dagger$ & +0.16 [$-$0.55, +0.84] & 0.644 & 0.008 & +0.42 [$-$0.11, +0.94] & 0.114 & 0.016 \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+Under cosine decay, the four means order as Early (81.78) $>$ Shuffled (81.62) $>$ Fixed25 (80.96) $>$ Late (80.58) (Table~\ref{tab:main}; Figure~\ref{fig:overview}). Early is 1.20 points above Late, with a 95\% CI of [+0.65, +1.74] and Holm-adjusted $p=0.00015$; the five per-seed differences are +1.68, +1.65, +0.88, +0.75, and +1.02, so the sign is consistent across seeds. Early is also above Fixed25 by +0.82 points ([+0.16, +1.51], Holm $p=0.029$; 5/5 seeds positive). In contrast, Late is 0.38 points below Fixed25 ($-$0.38 [$-$0.87, +0.13], $p=0.132$), and the TOST $p=0.0079$ accepts equivalence within $\pm1$ point: in this regime, moving more labels to the second half is no better than keeping a fixed share.
+
+The Shuffled arm clarifies how much of the effect requires a contiguous two-stage schedule. Shuffled reaches 81.62, only 0.16 points below Early (CI [$-$0.55, +0.84], exploratory $p=0.644$), and the TOST $p=0.008$ accepts equivalence within $\pm1$ point. It exceeds Late by +1.04 points ([+0.42, +1.64], $p=0.0021$) and is 0.66 points above Fixed25 ([$-$0.01, +1.37], $p=0.053$). We therefore find clear evidence that Early beats Late, but no evidence that all high-share batches must be concentrated in one contiguous early phase: random interleaving captures most or all of the gain relative to Late. Because the cosine block mixes GPU models across arms and seeds, we also checked the same-GPU subset descriptively: for seeds 2, 3, and 4, where Early and Late both ran on the same GPU model, Early still leads on every seed with mean +0.88 points. This subset uses only three seeds and is not a substitute for the paired test.
+
+\subsection{Constant-Learning-Rate Control}
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig2_control.pdf}
+  \caption{\textbf{Control for learning-rate exposure.} (a) Learning-rate profiles: cosine decay versus constant 0.25 after the shared 485-step warmup. The percentages are the share of the total scheduled learning rate that falls in the first half (80.1\% vs.\ 48.7\%). (b) Learning-rate-weighted labeled share, $100\sum_t \mathrm{lr}_t b_t / (512\sum_t\mathrm{lr}_t)$; under constant LR, Early and Late receive nearly identical exposure (24.68\% vs.\ 25.32\%). (c) Per-seed difference-in-differences for the Early$-$Late contrast (constant minus cosine): mean +0.08 points, 95\% CI [$-$0.65, +0.83].}
+  \label{fig:control}
+\end{figure*}
+
+A natural objection is that cosine decay front-loads optimization: the first 4,850 steps account for 80.13\% of the sum of scheduled learning rates. Under this schedule, Early's learning-rate-weighted labeled share is 32.53\%, compared with 17.47\% for Late (Figure~\ref{fig:control}a,b). Early could therefore win simply because its label-heavy phase coincides with large updates.
+
+We test this with a second 20-run block that uses the same 485-step warmup and then holds the learning rate at 0.25. Now the first half contains 48.72\% of the scheduled learning rate, and the learning-rate-weighted labeled shares of Early and Late are 24.68\% and 25.32\%, respectively---almost balanced. All 20 runs used the same RTX 4090. As expected, absolute accuracies are lower without decay, so this control is not a recommendation of constant learning rate. Nevertheless, the ordering advantage persists (Table~\ref{tab:main}, Table~\ref{tab:contrasts}): Early reaches 80.12 versus 78.84 for Late, a difference of +1.28 points ([+0.75, +1.80], Holm $p=0.0003$) with all five seeds positive; Early also beats Fixed25 by +0.97 points ([+0.46, +1.49], $p=0.0006$). Late remains equivalent to Fixed25 within one point ($-$0.31 [$-$0.82, +0.19], TOST $p=0.004$), and Early remains equivalent to Shuffled ($+0.42$ [$-$0.11, +0.94], TOST $p=0.016$). The complete mean ordering is again Early $>$ Shuffled $>$ Fixed25 $>$ Late.
+
+To quantify the interaction directly, we compute, for each seed and test image, the difference between the two schedules' Early$-$Late gaps and resample seeds and images jointly 20,000 times. The mean difference-in-differences is $+0.08$ points with 95\% CI [$-$0.65, +0.83] (per-seed values $-$0.26, $-$0.53, +0.84, +0.40, $-$0.03; Figure~\ref{fig:control}c). The data therefore do not support the explanation that Early wins only because it coincides with a large learning rate. Equally, the interval allows moderate interaction, so we do not claim that learning rate has no effect. In addition, because batch capacity is fixed, Early simultaneously uses fewer labeled images late in training and more unlabeled images late; our design cannot separate ``more labels early'' from ``more unlabeled images late.''
